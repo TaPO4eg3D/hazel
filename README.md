@@ -14,6 +14,7 @@ Modern VoIP software with snappy UI and self-hosting capabilities.
 ## AI and Contributions
 
 100% of the code in this repository is typed by a human using this keyboard: https://github.com/ergohaven/hpd 😎
+
 I don't plan to accept pull requests because I don't want AI-generated code in the repository, and I don't want to play a guessing game trying to figure out whether a PR contains AI-generated code.
 
 ## Project status
