@@ -96,7 +96,7 @@ impl PendingFrame {
 
     #[hotpath::measure]
     fn process(&mut self) -> bool {
-        // With this implemnation there's a high change of triggering
+        // With the current implemnation there's a high change of triggering
         // FEC even we don't really need to.
         //
         // Add a some sort of frame deadline? Or is it better to trigger
@@ -121,7 +121,7 @@ impl PendingFrame {
             ) else {
                 // the function should return Result<bool, ProcessErr>
                 // or something like this
-                todo!("Handle failure in decoding");
+                todo!("Handle failure in FEC");
             };
 
             for i in 0..self.header.total_chunks() {
@@ -142,7 +142,7 @@ impl PendingFrame {
             let Ok(restored) = reed.decode() else {
                 // the function should return Result<bool, ProcessErr>
                 // or something like this
-                todo!("Handle failure in decoding");
+                todo!("Handle failure in FEC");
             };
             let mut restored = restored.restored_original_iter().collect::<VecDeque<_>>();
 
@@ -291,7 +291,7 @@ impl DecodingWorker {
 
         if !meta.parsed_correctly {
             if self.used_chunks.try_push(chunk).is_err() {
-                println!("No no space for used chunks!");
+                panic!("No space for used chunks!");
             }
 
             return;
@@ -306,7 +306,7 @@ impl DecodingWorker {
         }
 
         if self.used_chunks.try_push(chunk).is_err() {
-            println!("No space for used chunks!");
+            panic!("No space for used chunks!");
         }
     }
 
@@ -387,7 +387,7 @@ impl VideoPlaybackController {
                 ))
                 .is_err()
             {
-                println!("No space for pending chunks!");
+                panic!("No space for pending chunks!");
             }
 
             if self
@@ -395,7 +395,7 @@ impl VideoPlaybackController {
                 .send(DecodingWorkerCommand::ProcessFrameChunk)
                 .is_err()
             {
-                println!("No space for decoding commands!");
+                panic!("No space for decoding commands!");
             }
         }
     }

@@ -15,7 +15,7 @@ pub struct Nal<'a> {
     pub type_: NalType,
 }
 
-// TODO: Replace with SIMD implementation
+// TODO: Replace with SIMD implementation?
 pub fn annex_b_nals<'a>(mut buf: &'a [u8]) -> ArrayVec<Nal<'a>, 6> {
     let mut result = ArrayVec::new();
 

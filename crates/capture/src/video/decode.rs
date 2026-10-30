@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 
 use crate::video::{
     annex::{NalType, annex_b_nals},
-    wrapper::{GpuDeviceCtx, VaapiDeviceCtx},
+    wrapper::VaapiDeviceCtx,
 };
 
 unsafe extern "C" fn vaapi_get_format(
