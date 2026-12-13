@@ -1,14 +1,17 @@
 use std::time::Duration;
 
-use gpui::{
+use gpui_kit::{
     Animation, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement as _,
-    RenderOnce, StatefulInteractiveElement, Styled, Window, div, ease_in_out,
-    prelude::FluentBuilder, px, rgb,
-};
-use gpui_component::{
-    ActiveTheme, Icon, Sizable, Size, StyledExt,
-    label::Label,
-    slider::{Slider, SliderState},
+    RenderOnce, StatefulInteractiveElement, Styled, Window,
+    base::StyledExt as _,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, Size,
+        label::Label,
+        slider::{Slider, SliderState},
+    },
+    div, ease_in_out,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 
 use crate::{

@@ -1,6 +1,5 @@
 use std::{collections::VecDeque, ffi::c_int};
 
-use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
 use ffmpeg_next::{
     Frame, codec, decoder,
     ffi::{
@@ -10,7 +9,10 @@ use ffmpeg_next::{
         av_parser_init, av_parser_parse2, avcodec_receive_frame, avcodec_send_packet,
     },
 };
-use gpui::{DMABuffer, DMABufferPlane};
+use gpui_kit::{
+    DMABuffer, DMABufferPlane,
+    drm::{DrmFormat, DrmFourcc, DrmModifier},
+};
 use smallvec::SmallVec;
 
 use crate::video::{

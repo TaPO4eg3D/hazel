@@ -6,8 +6,10 @@ use std::{
 
 use arrayvec::ArrayVec;
 use ash::vk::{self, Format, SharingMode};
-use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
-use gpui::DMABufferPlane;
+use gpui_kit::{
+    DMABufferPlane,
+    drm::{DrmFormat, DrmFourcc, DrmModifier},
+};
 
 #[derive(Debug)]
 struct DMAFrame {
@@ -177,7 +179,7 @@ impl<const POOL_SIZE: usize> VkDmaBufferPool<POOL_SIZE> {
     }
 
     #[hotpath::measure]
-    pub fn push_image(&mut self, image: &[u8]) -> gpui::DMABuffer {
+    pub fn push_image(&mut self, image: &[u8]) -> gpui_kit::DMABuffer {
         let frame = &mut self.frame_pool[self.frame_idx];
 
         unsafe {
@@ -309,7 +311,7 @@ impl<const POOL_SIZE: usize> VkDmaBufferPool<POOL_SIZE> {
         };
 
         self.frame_idx = (self.frame_idx + 1) % POOL_SIZE;
-        gpui::DMABuffer::new(
+        gpui_kit::DMABuffer::new(
             frame.fd.as_raw_fd(),
             self.width,
             self.height,

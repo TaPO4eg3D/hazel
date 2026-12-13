@@ -1,11 +1,11 @@
-use gpui::{
-    AppContext, Context, Entity, IntoElement as _, ParentElement as _, Render, Styled,
-    Window, div, px,
-};
-use gpui_component::{
-    StyledExt,
-    resizable::{h_resizable, resizable_panel},
-    separator::Separator,
+use gpui_kit::{
+    AppContext, Context, Entity, IntoElement, ParentElement as _, Render, Styled, Window,
+    base::StyledExt as _,
+    component::{
+        resizable::{h_resizable, resizable_panel},
+        separator::Separator,
+    },
+    div, px,
 };
 use rpc::{client::ClientConnection, models::markers::UserId};
 
@@ -60,11 +60,7 @@ impl WorkspaceScreen {
 }
 
 impl Render for WorkspaceScreen {
-    fn render(
-        &mut self,
-        _window: &mut gpui::Window,
-        _cx: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         h_resizable("my-layout")
             .on_resize(|state, _window, cx| {
                 // Handle resize event

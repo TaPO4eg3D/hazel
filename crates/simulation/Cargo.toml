@@ -26,9 +26,7 @@ clap = { version = "4.6.5", features = ["derive"] }
 log = { workspace = true }
 env_logger = { workspace = true }
 
-gpui = { workspace = true }
-gpui-component = { workspace = true }
-gpui_platform = { workspace = true }
+gpui-kit = { workspace = true }
 
 client = { workspace = true }
 server = { workspace = true }

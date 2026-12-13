@@ -14,9 +14,7 @@ capture = { workspace = true }
 streaming_common = { workspace = true }
 client_macros = { workspace = true }
 
-gpui = { workspace = true }
-gpui_platform = { workspace = true }
-gpui-component = { workspace = true }
+gpui-kit = { workspace = true }
 
 smol = { workspace = true }
 tokio = { workspace = true }
@@ -40,4 +38,3 @@ tracing = "0.1.44"
 clap = { version = "4.5.60", features = ["derive"] }
 atomic = { version = "0.6.1", default-features = false }
 atomic_enum = "0.3.0"
-drm-fourcc = "2.2.0"

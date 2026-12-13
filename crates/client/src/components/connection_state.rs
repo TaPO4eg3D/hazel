@@ -10,19 +10,16 @@ use capture::audio::{AudioDevice, playback::AudioStreamingClientSharedState};
 #[cfg(target_os = "linux")]
 use capture::video::frames::{FrameRecv, frame_channel};
 
-use gpui::{
+use gpui_kit::{
     AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString, Subscription, Task,
     WeakEntity, Window,
+    base::slider::{SliderEvent, SliderState, SliderValue},
+    component::{WindowExt as _, notification::Notification},
 };
 
 #[cfg(target_os = "linux")]
-use gpui::DMABuffer;
+use gpui_kit::DMABuffer;
 
-use gpui_component::{
-    WindowExt,
-    notification::Notification,
-    slider::{SliderEvent, SliderState, SliderValue},
-};
 use rpc::{
     client::ClientConnection,
     common::Empty,
@@ -797,7 +794,7 @@ impl ServerConnectionState {
     #[cfg(target_os = "linux")]
     pub fn set_screencast_preview(
         &mut self,
-        mut preview: FrameRecv<gpui::DMABuffer>,
+        mut preview: FrameRecv<gpui_kit::DMABuffer>,
         cx: &mut Context<Self>,
     ) {
         self.screencast_preview_task = Some(cx.spawn(async move |this, cx| {

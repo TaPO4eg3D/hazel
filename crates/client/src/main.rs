@@ -5,9 +5,13 @@ use std::rc::Rc;
 
 use clap::Parser;
 
-use gpui::*;
-use gpui_component::{Root, Theme, ThemeRegistry, WindowExt};
-use gpui_platform::application;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Window, WindowOptions, application,
+    base::Root,
+    component::{Theme, ThemeRegistry, WindowExt},
+    div,
+};
 
 use rpc::{
     client::ClientConnection,
@@ -32,10 +36,7 @@ pub struct MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialogue_layer = Root::render_dialog_layer(window, cx);
-        let notifications_layer = Root::render_notification_layer(window, cx);
-
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div().size_full();
 
         if let Some(workspace_screen) = self.workspace_screen.as_ref() {
@@ -44,7 +45,7 @@ impl Render for MainWindow {
             root = root.child(self.login_screen.clone())
         }
 
-        root.children(dialogue_layer).children(notifications_layer)
+        root
     }
 }
 
@@ -79,7 +80,7 @@ fn main() {
     let app = application().with_assets(Assets);
 
     app.run(move |cx| {
-        gpui_component::init(cx);
+        gpui_kit::init(cx);
         gpui_tokio::init(cx);
 
         init_theme(cx);
@@ -222,7 +223,7 @@ fn main() {
                 // element of the window (aka root)
                 cx.new(|cx| Root::new(view, window, cx))
             })
-            .unwrap();
+            .detach();
 
             Ok::<_, anyhow::Error>(())
         })

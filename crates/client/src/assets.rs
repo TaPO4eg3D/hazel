@@ -1,9 +1,10 @@
 use anyhow::anyhow;
 use client_macros::IconPath;
-use gpui::*;
-use gpui_component::IconNamed;
+use gpui_kit::{App, AssetSource, SharedString, assets::IconNamed};
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
+
+use anyhow::Result;
 
 #[derive(RustEmbed)]
 #[folder = "./assets"]

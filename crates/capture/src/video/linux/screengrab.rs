@@ -15,13 +15,15 @@ use ashpd::{
     },
     enumflags2::BitFlags,
 };
-use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
 use smallvec::smallvec;
 
 // TODO: Should be configurable
 const DEFAULT_BITRATE: u32 = 8 * 1000_u32.pow(2);
 
-use gpui::{DMABuffer, DMABufferPlane};
+use gpui_kit::{
+    DMABuffer, DMABufferPlane,
+    drm::{DrmFormat, DrmFourcc, DrmModifier},
+};
 use libspa::{
     buffer::{Data, DataType, meta::MetaHeader},
     param::{
@@ -107,7 +109,7 @@ struct EncodingState {
     frame_cache: Vec<(DrmInfo, VulkanFrame)>,
 
     notifier: CaptureNotifier,
-    preview_tx: FrameSender<gpui::DMABuffer>,
+    preview_tx: FrameSender<gpui_kit::DMABuffer>,
 
     /// (seq, idx in vaapi_cache)
     last_frame: (u64, usize),
@@ -125,7 +127,7 @@ struct ScreencastStreamData<'a> {
     notifier: CaptureNotifier,
     format: pw::spa::param::video::VideoInfoRaw,
 
-    preview_tx: FrameSender<gpui::DMABuffer>,
+    preview_tx: FrameSender<gpui_kit::DMABuffer>,
 
     empty_frame_queue: Option<HeapCons<Vec<u8>>>,
     ready_frame_queue: Option<HeapProd<Vec<u8>>>,
@@ -144,7 +146,7 @@ struct ScreencastStreamParams {
 
     notifier: CaptureNotifier,
 
-    preview_tx: FrameSender<gpui::DMABuffer>,
+    preview_tx: FrameSender<gpui_kit::DMABuffer>,
 
     empty_frame_queue: HeapCons<Vec<u8>>,
     ready_frame_queue: HeapProd<Vec<u8>>,
@@ -511,7 +513,7 @@ impl ScreenVideoStream {
 pub async fn init_screencast(
     framerate: f64,
     notifier: CaptureNotifier,
-) -> AResult<(ActiveVideoStream, FrameRecv<gpui::DMABuffer>)> {
+) -> AResult<(ActiveVideoStream, FrameRecv<gpui_kit::DMABuffer>)> {
     let (_session, node_id, fd) = open_portal().await.expect("failed to open portal");
 
     let (pw_tx, pw_rx) = pipewire::channel::channel::<()>();

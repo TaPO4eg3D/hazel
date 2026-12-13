@@ -1,18 +1,19 @@
 use std::rc::Rc;
 
-use gpui::{
-    App, AppContext, ClickEvent, Entity, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder,
-};
-
 #[cfg(target_os = "linux")]
-use gpui::surface;
-
-use gpui_component::{
-    ActiveTheme, Disableable, Icon, IndexPath, Sizable, Size, StyledExt as _,
-    button::{Button, ButtonVariants},
-    label::Label,
-    select::{Select, SelectItem, SelectState},
+use gpui_kit::surface;
+use gpui_kit::{
+    App, AppContext, ClickEvent, Entity, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window,
+    base::{Disableable as _, IndexPath, StyledExt as _},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, Size,
+        button::{Button, ButtonVariants as _},
+        label::Label,
+        select::{Select, SelectItem, SelectState},
+    },
+    div,
+    prelude::FluentBuilder,
 };
 
 use crate::{assets::IconName, components::connection_state::ServerConnectionState};
@@ -66,7 +67,11 @@ impl CallRoom {
 }
 
 impl RenderOnce for CallRoom {
-    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+    fn render(
+        self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> impl gpui_kit::IntoElement {
         let room_state = window.use_state(cx, |window, cx| CallRoomState {
             show_configuration: false,
             select_state: cx.new(|cx| {
@@ -165,7 +170,11 @@ impl ScreenSpace {
 }
 
 impl RenderOnce for ScreenSpace {
-    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+    fn render(
+        self,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> impl gpui_kit::IntoElement {
         let state = self.streaming.read(cx);
 
         div()
@@ -248,8 +257,10 @@ impl RenderOnce for ScreenSpace {
                         .when(
                             state.is_watching_stream() && state.watching_frame.is_none(),
                             |this| {
-                                use gpui::px;
-                                use gpui_component::spinner::Spinner;
+                                use gpui_kit::{
+                                    component::{Sizable as _, label::Label, spinner::Spinner},
+                                    px,
+                                };
 
                                 this.child(
                                     div()
@@ -357,7 +368,7 @@ impl ControlPanel {
 }
 
 impl RenderOnce for ControlPanel {
-    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+    fn render(self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> impl IntoElement {
         let (can_stream, is_streaming, is_watching) = self.streaming.read_with(cx, |state, _| {
             (
                 state.get_active_channel().is_some(),

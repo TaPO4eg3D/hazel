@@ -1,10 +1,12 @@
 use std::time::Duration;
 
-use gpui::{
+use gpui_kit::{
     Animation, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, Styled as _, div, ease_in_out, px,
+    RenderOnce, Styled as _,
+    base::StyledExt as _,
+    component::{ActiveTheme as _, Icon, Sizable as _, Size, label::Label},
+    div, ease_in_out, px,
 };
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, label::Label};
 
 use crate::{
     assets::IconName,
@@ -31,7 +33,11 @@ impl TextChannelsComponent {
 }
 
 impl RenderOnce for TextChannelsComponent {
-    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+    fn render(
+        self,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> impl gpui_kit::IntoElement {
         let state = self.chat_state.read(cx);
         let secondary = cx.theme().secondary;
 

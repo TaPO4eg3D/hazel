@@ -1,5 +1,6 @@
-use gpui::{AppContext, Context, Entity, Render, SharedString, Window, div};
-use gpui_component::input::InputState;
+use gpui_kit::{
+    AppContext, Context, Entity, Render, SharedString, Window, base::input::InputState, div,
+};
 
 #[derive(Clone, Debug)]
 pub struct TextChannel {
@@ -40,9 +41,9 @@ impl ChatState {
 impl Render for ChatState {
     fn render(
         &mut self,
-        _window: &mut gpui::Window,
-        _cx: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+        _window: &mut gpui_kit::Window,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
         div()
     }
 }

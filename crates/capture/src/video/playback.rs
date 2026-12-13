@@ -175,14 +175,14 @@ impl PendingFrame {
 
 struct VideoStreamingClientState {
     decoder: VAAPIDecoder,
-    frame_tx: FrameSender<gpui::DMABuffer>,
+    frame_tx: FrameSender<gpui_kit::DMABuffer>,
     pending_frames: Vec<PendingFrame>,
     next_seq: u64,
     last_frame: Instant,
 }
 
 impl VideoStreamingClientState {
-    fn new(frame_tx: FrameSender<gpui::DMABuffer>, decoder: VAAPIDecoder) -> Self {
+    fn new(frame_tx: FrameSender<gpui_kit::DMABuffer>, decoder: VAAPIDecoder) -> Self {
         let pending_frames = (0..4).map(|_| PendingFrame::default()).collect::<Vec<_>>();
 
         Self {
@@ -252,7 +252,7 @@ impl VideoStreamingClientState {
 }
 
 pub enum DecodingWorkerCommand {
-    AddClient((UserId, FrameSender<gpui::DMABuffer>, VideoSessionParams)),
+    AddClient((UserId, FrameSender<gpui_kit::DMABuffer>, VideoSessionParams)),
     RemoveClient(UserId),
     ProcessFrameChunk,
 }
@@ -313,7 +313,7 @@ impl DecodingWorker {
     fn add_client(
         &mut self,
         user_id: UserId,
-        frame_tx: FrameSender<gpui::DMABuffer>,
+        frame_tx: FrameSender<gpui_kit::DMABuffer>,
         params: VideoSessionParams,
     ) {
         if self

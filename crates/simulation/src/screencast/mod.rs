@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
 use client::gpui_tokio::{self};
-use gpui::WindowOptions;
-use gpui_platform::application;
+use gpui_kit::{WindowOptions, application};
 use server::{config::Config, start_server};
 use tokio::runtime::Builder;
 
@@ -34,7 +33,7 @@ pub fn run(file_path: Option<PathBuf>) {
 
     let app = application();
     app.run(move |cx| {
-        gpui_component::init(cx);
+        gpui_kit::init(cx);
         gpui_tokio::init_with_runtime(cx, tokio_runtime);
 
         cx.spawn(async move |cx| {
@@ -47,6 +46,7 @@ pub fn run(file_path: Option<PathBuf>) {
             cx.open_window(WindowOptions::default(), move |window, cx| {
                 ScreenCastView::new(file_path, host_connection, client_connection, window, cx)
             })
+            .detach();
         })
         .detach();
     });

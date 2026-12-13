@@ -1,11 +1,10 @@
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
-use gpui::{
+use gpui_kit::{
     Animation, AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, Pixels,
-    StyleRefinement, Styled, Window,
+    StyleRefinement, Styled, Window, base::StyledExt as _,
 };
-use gpui_component::StyledExt;
 
 pub trait HoverAnimationExt {
     /// Render this component or element with a hover-triggered animation.
@@ -94,14 +93,6 @@ impl<E> HoverAnimationElement<E> {
 impl<E> Styled for HoverAnimationElement<E> {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
-    }
-}
-
-impl<E: IntoElement + Styled + 'static> IntoElement for HoverAnimationElement<E> {
-    type Element = HoverAnimationElement<E>;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

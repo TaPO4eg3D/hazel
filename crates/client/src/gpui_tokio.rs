@@ -1,7 +1,6 @@
 use std::future::Future;
 
-use gpui::{App, AppContext, Global, ReadGlobal, Task};
-
+use gpui_kit::{App, AppContext, Global, ReadGlobal as _, Task};
 pub use tokio::task::JoinError;
 
 pub struct Deferred<F: FnOnce()>(Option<F>);

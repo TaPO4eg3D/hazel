@@ -58,7 +58,7 @@ struct FileStreamerParams {
     empty_frames_cons: Option<HeapCons<Vec<u8>>>,
     ready_frames_prod: Option<HeapProd<Vec<u8>>>,
 
-    preview_tx: FrameSender<gpui::DMABuffer>,
+    preview_tx: FrameSender<gpui_kit::DMABuffer>,
 }
 
 struct PlayingContext<const N: usize> {
@@ -73,7 +73,7 @@ struct PlayingContext<const N: usize> {
     mode: FileVideoStreamMode,
 
     command_rx: crossbeam::channel::Receiver<FileVideoStreamCommand>,
-    vaapi_cache: Vec<(gpui::DMABuffer, VaapiFrame)>,
+    vaapi_cache: Vec<(gpui_kit::DMABuffer, VaapiFrame)>,
 
     encoder: VAAPIEncoder,
 }
@@ -314,7 +314,7 @@ pub async fn init_screencast(
     file_path: impl AsRef<Path>,
     default_mode: FileVideoStreamMode,
     notifier: CaptureNotifier,
-) -> anyhow::Result<(ActiveVideoStream, FrameRecv<gpui::DMABuffer>)> {
+) -> anyhow::Result<(ActiveVideoStream, FrameRecv<gpui_kit::DMABuffer>)> {
     let (preview_tx, preview_rx) = frame_channel();
 
     let ring = HeapRb::new(4);

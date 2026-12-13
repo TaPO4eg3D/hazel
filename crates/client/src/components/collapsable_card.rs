@@ -1,11 +1,13 @@
-use gpui::{
+use gpui_kit::{
     AnyElement, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, div, prelude::FluentBuilder,
-};
-use gpui_component::{
-    StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    label::Label,
+    RenderOnce, SharedString, Styled as _,
+    base::StyledExt as _,
+    component::{
+        button::{Button, ButtonVariants as _},
+        label::Label,
+    },
+    div,
+    prelude::FluentBuilder,
 };
 
 use crate::assets::IconName;
@@ -62,7 +64,7 @@ impl CollapsableCard {
 }
 
 impl RenderOnce for CollapsableCard {
-    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+    fn render(self, _window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> impl IntoElement {
         let is_collapsed = self.state.read(cx).is_collapsed;
 
         div()

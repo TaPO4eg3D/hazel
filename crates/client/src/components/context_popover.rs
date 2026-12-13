@@ -1,12 +1,16 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{
+use gpui_kit::{
     Anchor, AnyElement, App, Div, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    StyleRefinement, Styled, Window, anchored,
+    base::StyledExt as _,
+    component::{ActiveTheme as _, Icon, Sizable as _, Size, ThemeStyled as _, label::Label},
+    deferred, div,
+    prelude::FluentBuilder,
+    px,
 };
-use gpui_component::{ActiveTheme, Icon, Sizable, Size, StyledExt, ThemeStyled as _, label::Label};
 
 use crate::assets::IconName;
 
@@ -58,7 +62,7 @@ impl Styled for ContextMenuItem {
 }
 
 impl InteractiveElement for ContextMenuItem {
-    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+    fn interactivity(&mut self) -> &mut gpui_kit::Interactivity {
         self.base.interactivity()
     }
 }
@@ -153,14 +157,6 @@ impl<E: ParentElement + Styled> Styled for ContextMenu<E> {
     }
 }
 
-impl<E: ParentElement + Styled + IntoElement + 'static> IntoElement for ContextMenu<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 struct ContextMenuSharedState {
     open: bool,
     position: Point<Pixels>,
@@ -197,11 +193,11 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
     fn request_layout(
         &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
+        id: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+    ) -> (gpui_kit::LayoutId, Self::RequestLayoutState) {
         let anchor = self.anchor;
 
         self.with_element_state(
@@ -247,7 +243,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                                 div()
                                     .w(window.bounds().size.width)
                                     .h(window.bounds().size.height)
-                                    .on_scroll_wheel(|_, _, cx| {
+                                    .on_scroll(|_, _, cx| {
                                         cx.stop_propagation();
                                     })
                                     .child(
@@ -286,9 +282,9 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
     fn prepaint(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui_kit::GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
         request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
@@ -302,9 +298,9 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
     fn paint(
         &mut self,
-        id: Option<&gpui::GlobalElementId>,
+        id: Option<&gpui_kit::GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: gpui::Bounds<gpui::Pixels>,
+        _: gpui_kit::Bounds<gpui_kit::Pixels>,
         request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,

@@ -1,4 +1,4 @@
-use gpui::{App, Window};
+use gpui_kit::{App, Window};
 
 pub mod animation;
 pub mod call_room;

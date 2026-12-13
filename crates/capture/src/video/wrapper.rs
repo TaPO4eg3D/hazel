@@ -4,7 +4,6 @@ use std::{
     ptr,
 };
 
-use drm_fourcc::{DrmFourcc, DrmModifier};
 use ffmpeg_next::{
     Rational,
     ffi::{
@@ -22,6 +21,7 @@ use ffmpeg_next::{
         avfilter_link,
     },
 };
+use gpui_kit::drm::{DrmFourcc, DrmModifier};
 
 macro_rules! impl_gpu_device_ctx {
     ($struct:ident, $device_type:expr) => {
@@ -653,8 +653,8 @@ pub struct DrmInfo {
     pub plane_stride: i32,
 }
 
-impl From<gpui::DMABuffer> for DrmInfo {
-    fn from(value: gpui::DMABuffer) -> Self {
+impl From<gpui_kit::DMABuffer> for DrmInfo {
+    fn from(value: gpui_kit::DMABuffer) -> Self {
         // Should be one plane since we expect RGBA
         assert!(value.planes.len() == 1);
 

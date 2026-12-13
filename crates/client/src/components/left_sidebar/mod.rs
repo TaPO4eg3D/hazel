@@ -1,15 +1,19 @@
-use gpui::{
+use gpui_kit::{
     Anchor, App, Bounds, ElementId, Entity, InteractiveElement, IntoElement, MouseDownEvent,
     ParentElement as _, Pixels, RenderOnce, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, div, prelude::FluentBuilder, relative, rgb, white,
-};
-use gpui_component::{
-    ActiveTheme, ElementExt, Icon, StyledExt,
-    button::{Button, ButtonVariants},
-    label::Label,
-    popover::Popover,
-    separator::Separator,
-    slider::Slider,
+    Window,
+    base::ElementExt as _,
+    component::{
+        ActiveTheme as _, Icon, StyledExt as _,
+        button::{Button, ButtonVariants},
+        label::Label,
+        popover::Popover,
+        separator::Separator,
+        slider::Slider,
+    },
+    div,
+    prelude::FluentBuilder,
+    relative, rgb, white,
 };
 
 use crate::{

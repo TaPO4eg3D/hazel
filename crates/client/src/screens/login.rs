@@ -1,13 +1,19 @@
-use gpui::{
-    AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Window, div, prelude::FluentBuilder,
-};
-use gpui_component::{
-    ActiveTheme, Disableable, Icon, StyledExt, WindowExt,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState},
-    label::Label,
-    separator::Separator,
+use gpui_kit::{
+    AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Window,
+    base::{
+        Disableable as _, StyledExt as _,
+        input::{InputEvent, InputState},
+    },
+    component::{
+        ActiveTheme as _, Icon, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        input::Input,
+        label::Label,
+        separator::Separator,
+    },
+    div,
+    prelude::FluentBuilder as _,
 };
 use rpc::{
     client::ClientConnection,
@@ -248,8 +254,8 @@ impl LoginScreen {
 impl Render for LoginScreen {
     fn render(
         &mut self,
-        _window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
     ) -> impl IntoElement {
         // Background container
         div()

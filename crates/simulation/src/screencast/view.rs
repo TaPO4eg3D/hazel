@@ -10,11 +10,14 @@ use capture::video::{
     linux::file::FileVideoStreamMode,
 };
 use client::{gpui_tokio::Tokio, streaming::StreamingState};
-use gpui::{
-    App, AppContext, AsyncApp, Entity, ParentElement as _, Render, Styled as _, Window, div,
-    prelude::FluentBuilder, surface,
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Window,
+    component::{StyledExt as _, button::Button},
+    div,
+    prelude::FluentBuilder as _,
+    surface, white,
 };
-use gpui_component::{StyledExt as _, button::Button, white};
 use rpc::{
     client::ClientConnection,
     common::Empty,
@@ -105,7 +108,7 @@ impl ConnectionState {
     pub fn start_screencast<T: AsRef<Path>>(
         &self,
         file_path: T,
-    ) -> impl Future<Output = FrameRecv<gpui::DMABuffer>> + use<T> {
+    ) -> impl Future<Output = FrameRecv<gpui_kit::DMABuffer>> + use<T> {
         let rpc = self.rpc.clone();
         let streaming = self.streaming.clone();
 
@@ -137,7 +140,7 @@ impl ConnectionState {
     pub fn join_screencast(
         &self,
         id: UserId,
-    ) -> impl Future<Output = FrameRecv<gpui::DMABuffer>> + use<> {
+    ) -> impl Future<Output = FrameRecv<gpui_kit::DMABuffer>> + use<> {
         let rpc = self.rpc.clone();
         let streaming = self.streaming.clone();
 
@@ -172,15 +175,15 @@ pub struct ScreenCastView {
     host: ConnectionState,
     client: ConnectionState,
 
-    preview: Option<gpui::DMABuffer>,
-    watch: Option<gpui::DMABuffer>,
+    preview: Option<gpui_kit::DMABuffer>,
+    watch: Option<gpui_kit::DMABuffer>,
 
     last_frame: Instant,
     frametime: f64,
 
     show_host: bool,
 
-    _streaming_task: gpui::Task<()>,
+    _streaming_task: gpui_kit::Task<()>,
 }
 
 impl ScreenCastView {
@@ -261,11 +264,7 @@ impl ScreenCastView {
 }
 
 impl Render for ScreenCastView {
-    fn render(
-        &mut self,
-        _window: &mut gpui::Window,
-        cx: &mut gpui::prelude::Context<Self>,
-    ) -> impl gpui::prelude::IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fps = 1000. / self.frametime;
 
         div()

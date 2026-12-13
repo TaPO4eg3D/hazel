@@ -618,7 +618,7 @@ impl StreamingState {
     }
 
     #[cfg(target_os = "linux")]
-    pub async fn start_screencast(&self, framerate: f64) -> Option<FrameRecv<gpui::DMABuffer>> {
+    pub async fn start_screencast(&self, framerate: f64) -> Option<FrameRecv<gpui_kit::DMABuffer>> {
         let notifier = self.capture_notifier.clone();
 
         let (cast, preview) =
@@ -637,7 +637,7 @@ impl StreamingState {
         &self,
         default_mode: FileVideoStreamMode,
         file_path: impl AsRef<Path>,
-    ) -> Option<FrameRecv<gpui::DMABuffer>> {
+    ) -> Option<FrameRecv<gpui_kit::DMABuffer>> {
         let notifier = self.capture_notifier.clone();
 
         let (cast, preview) =
@@ -676,7 +676,7 @@ impl StreamingState {
     pub fn register_video_stream(
         &self,
         user_id: UserId,
-        frame_tx: FrameSender<gpui::DMABuffer>,
+        frame_tx: FrameSender<gpui_kit::DMABuffer>,
         params: VideoSessionParams,
     ) {
         _ = self

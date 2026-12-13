@@ -36,30 +36,10 @@ atomic_float = "1.1.0"
 ringbuf = "0.5"
 smol = "2.0.2"
 reed-solomon-simd = "3.1.0"
-
-# Custom fork of ffmpeg-next to build the custom fork of ffmpeg...
-ffmpeg-next = { git = "https://github.com/TaPO4eg3D/rust-ffmpeg.git", features = [
-    "build",
-    "non-exhaustive-enums",
-    "build-nvidia",
-    "build-vulkan",
-    # TODO: Do not build on windows
-    "build-vaapi",
-] }
+ffmpeg-next = "9.1.0"
 
 # UI
-gpui = { branch = "linux-dma-buf-support", git = "https://github.com/TaPO4eg3D/zed.git", features = [
-    "wayland",
-    "windows-manifest",
-    "x11",
-] }
-gpui_platform = { branch = "linux-dma-buf-support", git = "https://github.com/TaPO4eg3D/zed.git", features=[
-    "font-kit",
-    "wayland",
-    "x11"
-] }
-
-gpui-component = { git = "https://github.com/TaPO4eg3D/gpui-component.git" }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit.git" }
 
 hotpath = "0.24"
 
@@ -94,6 +74,7 @@ debug = true
 [patch.crates-io]
 # Fix building Opus crate on modern CMAKE
 audiopus_sys = { git = "https://github.com/sevenc-nanashi/audiopus_sys", rev = '00e9d16' }
-# Custom version of ffmpeg-sys-next that supports FFMPEG configuration
-# + fixes the build from source. ENVs are located in .cargo/config.toml
-ffmpeg-sys-next = { git = "https://github.com/TaPO4eg3D/rust-ffmpeg-sys.git" }
+
+# Fork of GPUI with DMA-BUF rendering support
+gpui = { git = "https://github.com/TaPO4eg3D/gpui.git" }
+gpui_platform = { git = "https://github.com/TaPO4eg3D/gpui.git" }

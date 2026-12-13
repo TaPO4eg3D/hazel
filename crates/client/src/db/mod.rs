@@ -1,4 +1,4 @@
-use gpui::{AsyncApp, Global};
+use gpui_kit::{AsyncApp, Global};
 use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait};
 
 use crate::gpui_tokio::Tokio;
@@ -25,7 +25,7 @@ impl DBConnectionManager {
         Self { db }
     }
 
-    pub fn get(cx: &mut AsyncApp) -> DatabaseConnection {
+    pub fn get(cx: &mut gpui_kit::AsyncApp) -> DatabaseConnection {
         cx.read_global(|this: &Self, _| this.db.clone())
     }
 
