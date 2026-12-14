@@ -17,6 +17,7 @@ use tokio::{
         mpsc::{self, Receiver as MPSCReceiver, Sender as MPSCSender},
         oneshot::{self, Sender as OneshotSender},
     },
+    task::JoinSet,
     time,
 };
 use uuid::Uuid;
@@ -61,6 +62,7 @@ struct ClientConnectionInner {
 #[derive(Clone, Debug)]
 pub struct ClientConnection {
     inner: Arc<ClientConnectionInner>,
+    tasks: Arc<JoinSet<()>>,
 }
 
 type TCPTraffic = (String, Vec<u8>);
@@ -122,9 +124,7 @@ impl<T> Drop for Subscription<T> {
     }
 }
 
-impl ClientConnection {
-    const TIMEOUT_SEC: usize = 4;
-
+impl ClientConnectionInner {
     async fn setup_tcp_reader_task(
         &self,
         conn_sender: MPSCSender<()>,
@@ -173,12 +173,12 @@ impl ClientConnection {
 
             if let Some(uuid) = uuid {
                 #[allow(clippy::collapsible_if)]
-                if let Some((_, sender)) = self.inner.req_map.remove(&uuid) {
+                if let Some((_, sender)) = self.req_map.remove(&uuid) {
                     _ = sender.send(payload_bytes.to_vec());
                 }
             }
 
-            if let Some(senders) = self.inner.subs_map.get(&method) {
+            if let Some(senders) = self.subs_map.get(&method) {
                 for (_, sender) in senders.iter() {
                     _ = sender.send(payload_bytes.to_vec()).await;
                 }
@@ -229,7 +229,7 @@ impl ClientConnection {
 
     async fn change_status(&self, f: impl FnOnce(ConnectionStatus) -> ConnectionStatus) {
         let state = {
-            let mut state = self.inner.state.lock().expect("should not be poisoned");
+            let mut state = self.state.lock().expect("should not be poisoned");
             state.status = f(state.status);
 
             state.clone()
@@ -242,9 +242,13 @@ impl ClientConnection {
             }
         }
 
-        let mut state = self.inner.state.lock().expect("should not be poisoned");
+        let mut state = self.state.lock().expect("should not be poisoned");
         state.status_subscribers = subscriptions;
     }
+}
+
+impl ClientConnection {
+    const TIMEOUT_SEC: usize = 4;
 
     pub fn new(addr: &str) -> Self {
         let req_map: ReqMap = DashMap::new();
@@ -260,36 +264,36 @@ impl ClientConnection {
         let (reader_sender, reader_recv) = mpsc::channel::<OwnedReadHalf>(16);
         let (writer_sender, writer_recv) = mpsc::channel::<OwnedWriteHalf>(16);
 
-        let connection = ClientConnection {
-            inner: Arc::new(ClientConnectionInner {
-                state: Mutex::new(ConnectionSharedState {
-                    status: ConnectionStatus::Connecting(0),
-                    status_subscribers: vec![],
-                }),
-                outcome_sender,
-                req_map,
-                subs_map,
+        let connection_inner: Arc<ClientConnectionInner> = Arc::new(ClientConnectionInner {
+            state: Mutex::new(ConnectionSharedState {
+                status: ConnectionStatus::Connecting(0),
+                status_subscribers: vec![],
             }),
-        };
+            outcome_sender,
+            req_map,
+            subs_map,
+        });
+
+        let mut tasks = JoinSet::new();
 
         // Spawn a separate task to read data from a TCP socket
-        tokio::spawn({
+        tasks.spawn({
             let conn_sender = conn_sender.clone();
-            let connection = connection.clone();
+            let connection_inner = connection_inner.clone();
 
             async move {
-                _ = connection
+                _ = connection_inner
                     .setup_tcp_reader_task(conn_sender, reader_recv)
                     .await;
             }
         });
 
         // Spawn a task to write data into a TCP socket
-        tokio::spawn({
-            let connection = connection.clone();
+        tasks.spawn({
+            let connection_inner = connection_inner.clone();
 
             async move {
-                _ = connection
+                _ = connection_inner
                     .setup_tcp_writer_task(conn_sender, outcome_recv, writer_recv)
                     .await;
             }
@@ -298,13 +302,13 @@ impl ClientConnection {
         let mut count = 1_usize;
 
         let _addr = addr.to_string();
-        tokio::spawn({
-            let connection = connection.clone();
+        tasks.spawn({
+            let connection_inner = connection_inner.clone();
 
             async move {
                 loop {
                     // Try to connect as much as it's needed
-                    connection
+                    connection_inner
                         .change_status(|_| ConnectionStatus::Connecting(count))
                         .await;
 
@@ -321,7 +325,7 @@ impl ClientConnection {
                         }
                     };
 
-                    connection
+                    connection_inner
                         .change_status(|_| ConnectionStatus::Connected)
                         .await;
 
@@ -343,14 +347,17 @@ impl ClientConnection {
                         .await
                         .expect("Reader/Writer task should not die");
 
-                    connection
+                    connection_inner
                         .change_status(|_| ConnectionStatus::Disconnected)
                         .await;
                 }
             }
         });
 
-        connection
+        ClientConnection {
+            inner: connection_inner.clone(),
+            tasks: Arc::new(tasks),
+        }
     }
 
     pub fn status_subscribe(&self) -> MPSCReceiver<ConnectionStatus> {
