@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, VisualContext, Window,
@@ -75,7 +77,7 @@ impl ConnectionInfo {
     }
 }
 
-type OnClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type OnClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct LoginScreen {
@@ -102,7 +104,7 @@ impl LoginScreen {
     }
 
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(f));
+        self.on_click = Some(Rc::new(f));
         self
     }
 
@@ -181,12 +183,28 @@ impl RenderOnce for LoginScreen {
                                     .mt_4()
                                     .label("Login")
                                     .primary()
-                                    .disabled(!self.is_connecting && !info.is_valid(cx))
-                                    .when(self.is_connecting, |this| {
-                                        this.label("Stop connection...")
-                                    })
+                                    .disabled(!info.is_valid(cx))
+                                    .loading(self.is_connecting)
+                                    .loading_icon(Icon::new(IconName::Loader))
+                                    .when(self.is_connecting, |this| this.label("Connecting..."))
+                                    .when_some(self.on_click.clone(), |this, on_click| {
+                                        this.on_click(move |ev, window, cx| {
+                                            on_click(ev, window, cx)
+                                        })
+                                    }),
+                            )
+                            .child(
+                                Button::new("disconnect-btn")
+                                    .mt_2()
+                                    .label("Disconnect")
+                                    .danger()
+                                    .disabled(!self.is_connecting)
                                     .when_some(self.on_click, |this, on_click| {
-                                        this.on_click(on_click)
+                                        let on_click = on_click.clone();
+
+                                        this.on_click(move |ev, window, cx| {
+                                            on_click(ev, window, cx)
+                                        })
                                     }),
                             ),
                     ),
