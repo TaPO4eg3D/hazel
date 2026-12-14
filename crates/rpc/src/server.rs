@@ -238,6 +238,7 @@ pub async fn serve<AppState, ConnState>(
                     let state = router.state.clone();
                     let conn_state = process_connection(router, stream).await.unwrap();
 
+                    println!("Connection terminated: {addr}");
                     on_disconnect(state, conn_state).await;
                 });
             }

@@ -37,7 +37,6 @@ pub async fn start_server(config: Config) {
     tokio::spawn(async move {
         serve(&tcp_addr, router, |state, conn_state| {
             // This function runs *after* the user is disconnected
-            // aka we waited a bit for a reconnect but it didn't happen
 
             Box::pin(async move {
                 let conn_state = conn_state.read::<()>().ok().map(|value| value.clone());

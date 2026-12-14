@@ -181,7 +181,7 @@ impl NoiseReductionAlgorithm {
 
 #[derive(Clone)]
 pub struct RpcConnectionInfo {
-    pub server_ip: String,
+    pub server_address: String,
     // pub port: String,
 }
 
@@ -209,6 +209,7 @@ pub struct ServerConnectionState {
 
     screencast_preview_task: Option<Task<()>>,
     watching_frame_task: Option<Task<()>>,
+    connection_status_task: Option<Task<()>>,
 
     /// In future we will support multiple streams
     /// at the same time. This field is to please API
@@ -235,6 +236,7 @@ impl ServerConnectionState {
 
             screencast_preview_task: None,
             watching_frame_task: None,
+            connection_status_task: None,
 
             #[cfg(target_os = "linux")]
             preview_frame: None,
@@ -420,7 +422,7 @@ impl ServerConnectionState {
                 .read_with(cx, |this, _cx| {
                     (
                         this.user_id,
-                        this.rpc_info.server_ip.clone(),
+                        this.rpc_info.server_address.clone(),
                         this.rpc.clone(),
                     )
                 })

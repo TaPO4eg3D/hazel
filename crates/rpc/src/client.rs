@@ -1,6 +1,6 @@
 use std::{
     marker::PhantomData,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -33,8 +33,22 @@ type ReqMap = DashMap<Uuid, OneshotSender<Vec<u8>>>;
 /// MethodName: (SubscriptionUUID, ReqBytesSender)
 type SubsMap = DashMap<String, Vec<(Uuid, MPSCSender<Vec<u8>>)>>;
 
+#[derive(Clone, Copy, Debug)]
+pub enum ConnectionStatus {
+    Connecting(usize),
+    Disconnected,
+    Connected,
+}
+
+#[derive(Clone, Debug)]
+struct ConnectionSharedState {
+    status: ConnectionStatus,
+    status_subscribers: Vec<MPSCSender<ConnectionStatus>>,
+}
+
 #[derive(Debug)]
 struct ClientConnectionInner {
+    state: Mutex<ConnectionSharedState>,
     outcome_sender: MPSCSender<TCPTraffic>,
 
     /// Subscription on a specific response
@@ -109,7 +123,7 @@ impl<T> Drop for Subscription<T> {
 }
 
 impl ClientConnection {
-    const TIMEOUT_SEC: usize = 10;
+    const TIMEOUT_SEC: usize = 4;
 
     async fn setup_tcp_reader_task(
         &self,
@@ -213,6 +227,25 @@ impl ClientConnection {
         }
     }
 
+    async fn change_status(&self, f: impl FnOnce(ConnectionStatus) -> ConnectionStatus) {
+        let state = {
+            let mut state = self.inner.state.lock().expect("should not be poisoned");
+            state.status = f(state.status);
+
+            state.clone()
+        };
+
+        let mut subscriptions = vec![];
+        for sub in state.status_subscribers.into_iter() {
+            if sub.send(state.status).await.is_ok() {
+                subscriptions.push(sub);
+            }
+        }
+
+        let mut state = self.inner.state.lock().expect("should not be poisoned");
+        state.status_subscribers = subscriptions;
+    }
+
     pub fn new(addr: &str) -> Self {
         let req_map: ReqMap = DashMap::new();
         let subs_map: SubsMap = DashMap::new();
@@ -229,6 +262,10 @@ impl ClientConnection {
 
         let connection = ClientConnection {
             inner: Arc::new(ClientConnectionInner {
+                state: Mutex::new(ConnectionSharedState {
+                    status: ConnectionStatus::Connecting(0),
+                    status_subscribers: vec![],
+                }),
                 outcome_sender,
                 req_map,
                 subs_map,
@@ -258,56 +295,71 @@ impl ClientConnection {
             }
         });
 
-        let mut count = 0_usize;
+        let mut count = 1_usize;
 
         let _addr = addr.to_string();
-        tokio::spawn(async move {
-            loop {
-                // Try to connect as much as it's needed
-                println!("Connecting...");
+        tokio::spawn({
+            let connection = connection.clone();
 
-                let stream = match TcpStream::connect(&_addr).await {
-                    Ok(conn) => {
-                        count = 0;
-                        conn
-                    }
-                    Err(_) => {
-                        count += 1;
+            async move {
+                loop {
+                    // Try to connect as much as it's needed
+                    connection
+                        .change_status(|_| ConnectionStatus::Connecting(count))
+                        .await;
 
-                        let delay = Self::TIMEOUT_SEC * count;
-                        println!("Unable to connect, retrying in {delay} seconds");
+                    let stream = match TcpStream::connect(&_addr).await {
+                        Ok(conn) => {
+                            count = 1;
+                            conn
+                        }
+                        Err(_) => {
+                            count += 1;
+                            time::sleep(Duration::from_secs(Self::TIMEOUT_SEC as u64)).await;
 
-                        time::sleep(Duration::from_secs(delay as u64)).await;
+                            continue;
+                        }
+                    };
 
-                        continue;
-                    }
-                };
+                    connection
+                        .change_status(|_| ConnectionStatus::Connected)
+                        .await;
 
-                println!("Connected!");
+                    // Split the stream on reader and writer
+                    let (reader, writer) = stream.into_split();
+                    reader_sender
+                        .send(reader)
+                        .await
+                        .expect("Reader task shoud not die");
 
-                // Split the stream on reader and writer
-                let (reader, writer) = stream.into_split();
-                reader_sender
-                    .send(reader)
-                    .await
-                    .expect("Reader task shoud not die");
+                    writer_sender
+                        .send(writer)
+                        .await
+                        .expect("Writer task shoud not die");
 
-                writer_sender
-                    .send(writer)
-                    .await
-                    .expect("Writer task shoud not die");
+                    // When we receive a message, it means the connection is closed
+                    conn_recv
+                        .recv()
+                        .await
+                        .expect("Reader/Writer task should not die");
 
-                // When we receive a message, it means the connection is closed
-                conn_recv
-                    .recv()
-                    .await
-                    .expect("Reader/Writer task should not die");
-
-                println!("Lost the connection, retrying...")
+                    connection
+                        .change_status(|_| ConnectionStatus::Disconnected)
+                        .await;
+                }
             }
         });
 
         connection
+    }
+
+    pub fn status_subscribe(&self) -> MPSCReceiver<ConnectionStatus> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+
+        let mut state = self.inner.state.lock().expect("should not be poisoned");
+        state.status_subscribers.push(tx);
+
+        rx
     }
 
     pub fn subscribe<Out>(&self) -> Subscription<Out>

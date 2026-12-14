@@ -3,21 +3,25 @@
 
 use std::rc::Rc;
 
+use anyhow::Result;
 use clap::Parser;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, WindowOptions, application,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, IntoElement, ParentElement as _,
+    Render, Styled as _, Task, Window, WindowOptions, application,
     base::Root,
-    component::{Theme, ThemeRegistry, WindowExt},
+    component::{Theme, ThemeRegistry, WindowExt, input::InputContentType::Password},
     div,
 };
 
 use rpc::{
     client::ClientConnection,
     models::{
-        auth::{Login, LoginPayload, SessionKey},
-        common::RPCMethod,
+        auth::{
+            GetSessionKey, GetSessionKeyError, GetSessionKeyPayload, GetSessionKeyResponse, Login,
+            LoginError, LoginPayload, SessionKey,
+        },
+        common::{APIError, RPCMethod},
         markers::UserId,
     },
 };
@@ -25,24 +29,235 @@ use rpc::{
 use client::{
     assets::Assets,
     components::connection_state::RpcConnectionInfo,
-    db::{self, DBConnectionManager},
+    db::{self, DBConnectionManager, entity::registry},
     gpui_tokio::{self, Tokio},
-    screens::{login::LoginScreen, workspace::WorkspaceScreen},
+    screens::{
+        login::{ConnectionInfo, ConnectionInfoRaw, LoginScreen},
+        workspace::WorkspaceScreen,
+    },
 };
+use sea_orm::{ActiveModelTrait as _, ActiveValue::Set};
 
 pub struct MainWindow {
-    login_screen: Entity<LoginScreen>,
+    /// We're logging into a server within this task
+    connection_task: Option<Task<Result<()>>>,
+    connection_info: Entity<ConnectionInfo>,
+
     workspace_screen: Option<Entity<WorkspaceScreen>>,
 }
 
+impl MainWindow {
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.connection_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let info = this.read_with(cx, |this, cx| {
+                this.connection_info.read_with(cx, |this, cx| {
+                    let username = this
+                        .username
+                        .read_with(cx, |this, _cx| this.value().to_string());
+
+                    let password = this
+                        .password
+                        .read_with(cx, |this, _cx| this.value().to_string());
+
+                    let server_address = this
+                        .server_address
+                        .read_with(cx, |this, _cx| this.value().to_string());
+
+                    let session_key = this.session_key.clone();
+
+                    ConnectionInfoRaw {
+                        username,
+                        password,
+                        server_address,
+                        session_key,
+                    }
+                })
+            })?;
+
+            let connection = Tokio::spawn(cx, {
+                let server_address = info.server_address.clone();
+
+                async move { ClientConnection::new(&format!("{server_address}:9898")) }
+            })
+            .await?;
+
+            // We already have a key stored in the DB
+            if let Some(session_key) = info.session_key {
+                match rmp_serde::from_slice::<SessionKey>(&session_key) {
+                    Ok(session_key) => {
+                        let result = Login::execute(
+                            &connection,
+                            &LoginPayload {
+                                session_key: session_key.clone(),
+                            },
+                        )
+                        .await;
+
+                        if result.is_ok() {
+                            this.update_in(cx, |this, window, cx| {
+                                this.workspace_screen = Some(cx.new(|cx| {
+                                    WorkspaceScreen::new(
+                                        window,
+                                        cx,
+                                        UserId::new(session_key.body.user_id),
+                                        connection,
+                                        RpcConnectionInfo {
+                                            server_address: info.server_address.clone(),
+                                        },
+                                    )
+                                }));
+
+                                cx.notify();
+                            })?;
+                        } else {
+                            this.update(cx, |this, cx| {
+                                this.connection_info.update(cx, |this, _cx| {
+                                    this.session_key = None;
+                                })
+                            })?;
+
+                            cx.window_handle()
+                                .update(cx, |_, window, cx| {
+                                    window.push_notification(
+                                        "Stale session, please log in again",
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                        }
+                    }
+                    Err(_) => {
+                        this.update(cx, |this, cx| {
+                            this.connection_info.update(cx, |this, _cx| {
+                                this.session_key = None;
+                            })
+                        })?;
+
+                        cx.window_handle()
+                            .update(cx, |_, window, cx| {
+                                window.push_notification("Stale session, please log in again", cx);
+                            })
+                            .ok();
+                    }
+                };
+            } else {
+                // No data in the DB, trying to log in using provided credentials
+                let response = GetSessionKey::execute(
+                    &connection,
+                    &GetSessionKeyPayload {
+                        login: info.username,
+                        password: info.password,
+                    },
+                )
+                .await;
+
+                let notify = |msg: &'static str, cx: &mut AsyncWindowContext| {
+                    cx.update(|window, cx| {
+                        window.push_notification(msg, cx);
+                    })
+                    .ok();
+                };
+
+                match response {
+                    Ok(value) => {
+                        let session_key = match value {
+                            GetSessionKeyResponse::NewUser(key) => {
+                                notify("Successfully registered!", cx);
+                                key
+                            }
+                            GetSessionKeyResponse::ExistingUser(key) => {
+                                notify("Successfully logged in!", cx);
+                                key
+                            }
+                        };
+
+                        let db = DBConnectionManager::get(cx);
+                        let session_key_bytes = rmp_serde::to_vec(&session_key).unwrap();
+
+                        Tokio::spawn(cx, {
+                            let server_address = info.server_address.clone();
+
+                            async move {
+                                let registry = DBConnectionManager::get_registry(&db).await;
+                                let mut registry: registry::ActiveModel = registry.into();
+
+                                registry.session_key = Set(Some(session_key_bytes));
+                                registry.last_connected_server = Set(Some(server_address));
+
+                                registry.update(&db).await.unwrap();
+                            }
+                        })
+                        .await?;
+
+                        let data: Result<(), LoginError> = connection
+                            .execute(
+                                "Login",
+                                &LoginPayload {
+                                    session_key: session_key.clone(),
+                                },
+                            )
+                            .await
+                            .expect("invalid params");
+
+                        data.expect("We just logged in, it should not fail");
+
+                        this.update_in(cx, |this, window, cx| {
+                            this.workspace_screen = Some(cx.new(|cx| {
+                                WorkspaceScreen::new(
+                                    window,
+                                    cx,
+                                    UserId::new(session_key.body.user_id),
+                                    connection,
+                                    RpcConnectionInfo {
+                                        server_address: info.server_address.clone(),
+                                    },
+                                )
+                            }));
+
+                            cx.notify();
+                        })?;
+                    }
+                    Err(err) => match err {
+                        APIError::Err(GetSessionKeyError::UserAlreadyExists) => {
+                            notify("incorrect password!", cx);
+                        }
+                        _ => {
+                            cx.update(|window, cx| {
+                                window.push_notification(format!("{err:?}"), cx);
+                            })
+                            .ok();
+                        }
+                    },
+                }
+            }
+
+            Ok::<_, anyhow::Error>(())
+        }));
+    }
+}
+
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div().size_full();
 
         if let Some(workspace_screen) = self.workspace_screen.as_ref() {
             root = root.child(workspace_screen.clone())
         } else {
-            root = root.child(self.login_screen.clone())
+            root = root.child(
+                LoginScreen::new(self.connection_info.clone())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.connection_task.is_none() {
+                            this.connect(window, cx);
+                        } else {
+                            this.connection_task = None;
+                        }
+                    }))
+                    .is_connecting(
+                        self.connection_task
+                            .as_ref()
+                            .is_some_and(|task| !task.is_ready()),
+                    ),
+            )
         }
 
         root
@@ -85,143 +300,52 @@ fn main() {
 
         init_theme(cx);
 
-        // Check if we're already authorized
         cx.spawn(async move |cx| {
             let profile = args.profile.unwrap_or("default".into());
-
             db::init(cx, profile).await.unwrap();
 
-            let db = DBConnectionManager::get(cx);
-            let registry = Tokio::spawn(
-                cx,
-                async move { DBConnectionManager::get_registry(&db).await },
-            )
-            .await?;
-
             cx.open_window(WindowOptions::default(), |window, cx| {
-                let login_screen = cx.new(|cx| {
-                    LoginScreen::new(
-                        window,
-                        cx,
-                        registry.session_key.is_some(),
-                        registry.connected_server.clone(),
-                    )
+                let main_view = cx.new(|cx| MainWindow {
+                    connection_task: None,
+                    connection_info: cx.new(|cx| ConnectionInfo::new(window, cx)),
+                    workspace_screen: None,
                 });
 
-                let view = cx.new(|cx| {
-                    cx.subscribe_in(
-                        &login_screen,
-                        window,
-                        |this: &mut MainWindow,
-                         _,
-                         (user_id, connection, connection_info): &(
-                            UserId,
-                            ClientConnection,
-                            RpcConnectionInfo,
-                        ),
-                         window,
-                         cx| {
-                            this.workspace_screen = Some(cx.new(|cx| {
-                                WorkspaceScreen::new(
-                                    window,
-                                    cx,
-                                    *user_id,
-                                    connection.clone(),
-                                    connection_info.clone(),
-                                )
-                            }));
-                        },
-                    )
-                    .detach();
+                cx.spawn({
+                    let main_view = main_view.downgrade();
 
-                    MainWindow {
-                        workspace_screen: None,
-                        login_screen: login_screen.clone(),
-                    }
-                });
+                    async move |cx| {
+                        // Check if we're already authorized
+                        let db = DBConnectionManager::get(cx);
 
-                window
-                    .spawn(cx, {
-                        let view = view.clone();
+                        let registry = Tokio::spawn(cx, async move {
+                            DBConnectionManager::get_registry(&db).await
+                        })
+                        .await?;
 
-                        async move |cx| {
-                            if let (Some(session_key), Some(server_ip)) =
-                                (registry.session_key, registry.connected_server)
-                            {
-                                // TODO: Refeactor how we manage connection,
-                                // we currently hang indefinetly while waiting for the connection.
-                                let connection =
-                                    Tokio::spawn(cx, {
-                                        let server_ip = server_ip.clone();
-
-                                        async move {
-                                            ClientConnection::new(&format!("{server_ip}:9898"))
-                                        }
+                        if let (Some(session_key), Some(server_address)) =
+                            (registry.session_key, registry.last_connected_server)
+                        {
+                            main_view.update_in(cx, |this, window, cx| {
+                                this.connection_info.update(cx, |this, cx| {
+                                    this.session_key = Some(session_key);
+                                    this.server_address.update(cx, |this, cx| {
+                                        this.set_value(server_address, window, cx);
                                     })
-                                    .await
-                                    .expect("todo: we currently can't fail and just hang");
+                                });
 
-                                match rmp_serde::from_slice::<SessionKey>(&session_key) {
-                                    Ok(session_key) => {
-                                        let result = Login::execute(
-                                            &connection,
-                                            &LoginPayload {
-                                                session_key: session_key.clone(),
-                                            },
-                                        )
-                                        .await;
-
-                                        if result.is_ok() {
-                                            view.update_in(cx, |this, window, cx| {
-                                                this.workspace_screen = Some(cx.new(|cx| {
-                                                    WorkspaceScreen::new(
-                                                        window,
-                                                        cx,
-                                                        UserId::new(session_key.body.user_id),
-                                                        connection,
-                                                        RpcConnectionInfo { server_ip },
-                                                    )
-                                                }));
-                                            })
-                                            .ok();
-                                        } else {
-                                            login_screen.update(cx, |this, _| {
-                                                this.is_connecting = false;
-                                            });
-
-                                            cx.window_handle()
-                                                .update(cx, |_, window, cx| {
-                                                    window.push_notification(
-                                                        "Stale session, please log in again",
-                                                        cx,
-                                                    );
-                                                })
-                                                .ok();
-                                        }
-                                    }
-                                    Err(_) => {
-                                        login_screen.update(cx, |this, _| {
-                                            this.is_connecting = false;
-                                        });
-
-                                        cx.window_handle()
-                                            .update(cx, |_, window, cx| {
-                                                window.push_notification(
-                                                    "Stale session, please log in again",
-                                                    cx,
-                                                );
-                                            })
-                                            .ok();
-                                    }
-                                };
-                            }
+                                this.connect(window, cx);
+                            })?;
                         }
-                    })
-                    .detach();
+
+                        Ok::<_, anyhow::Error>(())
+                    }
+                })
+                .detach();
 
                 // For notifications and stuff, this should be the first
                 // element of the window (aka root)
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|cx| Root::new(main_view, window, cx))
             })
             .detach();
 

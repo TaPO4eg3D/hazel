@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Window,
+    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, VisualContext, Window,
     base::{
         Disableable as _, StyledExt as _,
         input::{InputEvent, InputState},
@@ -35,18 +35,55 @@ use crate::{
     gpui_tokio::Tokio,
 };
 
-pub struct LoginScreen {
-    username: Entity<InputState>,
-    password: Entity<InputState>,
-    server_address: Entity<InputState>,
+pub struct ConnectionInfoRaw {
+    pub username: String,
+    pub password: String,
 
-    /// Indicates if we're in the process
-    /// of connecting to a server
-    pub is_connecting: bool,
-    is_form_valid: bool,
+    pub server_address: String,
+    pub session_key: Option<Vec<u8>>,
 }
 
-impl EventEmitter<(UserId, ClientConnection, RpcConnectionInfo)> for LoginScreen {}
+pub struct ConnectionInfo {
+    pub username: Entity<InputState>,
+    pub password: Entity<InputState>,
+
+    pub server_address: Entity<InputState>,
+    pub session_key: Option<Vec<u8>>,
+}
+
+impl ConnectionInfo {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let username = cx.new(|cx| InputState::new(window, cx));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let server_address =
+            cx.new(|cx| InputState::new(window, cx).default_value("127.0.0.1".to_string()));
+
+        ConnectionInfo {
+            username,
+            password,
+            server_address,
+            session_key: None,
+        }
+    }
+
+    pub fn is_valid(&self, cx: &App) -> bool {
+        let username = self.username.read(cx).value();
+        let password = self.password.read(cx).value();
+        let server_address = self.server_address.read(cx).value();
+
+        !username.is_empty() && !password.is_empty() && !server_address.is_empty()
+    }
+}
+
+type OnClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct LoginScreen {
+    is_connecting: bool,
+
+    connection_info: Entity<ConnectionInfo>,
+    on_click: Option<OnClickCallback>,
+}
 
 enum ConnectionResult {
     NewUser,
@@ -55,208 +92,37 @@ enum ConnectionResult {
 }
 
 impl LoginScreen {
-    pub fn new(
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        is_connecting: bool,
-        server_address: Option<String>,
-    ) -> Self {
-        let username = cx.new(|cx| InputState::new(window, cx));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let server_address = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(server_address.unwrap_or("127.0.0.1".to_string()))
-        });
-
-        cx.subscribe_in(&username, window, Self::watch_for_inputs)
-            .detach();
-        cx.subscribe_in(&password, window, Self::watch_for_inputs)
-            .detach();
-        cx.subscribe_in(&server_address, window, Self::watch_for_inputs)
-            .detach();
-
+    pub fn new(connection_info: Entity<ConnectionInfo>) -> Self {
         Self {
-            username,
-            password,
-            server_address,
+            connection_info,
 
-            is_connecting,
-            is_form_valid: false,
+            on_click: None,
+            is_connecting: false,
         }
     }
 
-    fn watch_for_inputs(
-        entity: &mut LoginScreen,
-        _state: &Entity<InputState>,
-        event: &InputEvent,
-        _window: &mut Window,
-        cx: &mut Context<LoginScreen>,
-    ) {
-        if let InputEvent::Change = event {
-            let username = entity.username.read(cx).value();
-            let password = entity.password.read(cx).value();
-            let server_address = entity.server_address.read(cx).value();
-
-            entity.is_form_valid =
-                !username.is_empty() && !password.is_empty() && !server_address.is_empty();
-
-            cx.notify();
-        }
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
     }
 
-    fn login_btn_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let server_ip = self.server_address.read(cx).value();
-
-        self.is_connecting = true;
-        cx.notify();
-
-        let (tx, rx) = smol::channel::bounded::<ConnectionResult>(1);
-        window
-            .spawn(cx, async move |window| {
-                let msg = rx.recv().await?;
-
-                window
-                    .update(|window, cx| {
-                        match msg {
-                            ConnectionResult::NewUser => {
-                                window.push_notification("Successfully registered!", cx);
-                            }
-                            ConnectionResult::ExistingAcount => {
-                                window.push_notification("Successfully logged in!", cx);
-                            }
-                            ConnectionResult::Failed(err) => {
-                                window.push_notification(format!("Failed to connect: {err}!"), cx);
-                            }
-                        };
-                    })
-                    .ok();
-
-                Ok::<_, anyhow::Error>(())
-            })
-            .detach();
-
-        cx.spawn(async move |this, cx| {
-            // TODO: Refeactor how we manage connection,
-            // we currently hang indefinetly while waiting for the connection.
-            let connection = Tokio::spawn(cx, {
-                let server_ip = server_ip.clone();
-
-                async move { ClientConnection::new(&format!("{server_ip}:9898")) }
-            })
-            .await
-            .expect("todo: we currently can't fail and just hang");
-
-            let (login, password) = this.read_with(cx, |this, cx| {
-                (
-                    this.username.read(cx).value(),
-                    this.password.read(cx).value(),
-                )
-            })?;
-
-            let response = GetSessionKey::execute(
-                &connection,
-                &GetSessionKeyPayload {
-                    login: login.into(),
-                    password: password.into(),
-                },
-            )
-            .await;
-
-            match response {
-                Ok(value) => {
-                    let session_key = match value {
-                        GetSessionKeyResponse::NewUser(key) => {
-                            tx.send(ConnectionResult::NewUser).await?;
-                            key
-                        }
-                        GetSessionKeyResponse::ExistingUser(key) => {
-                            tx.send(ConnectionResult::ExistingAcount).await?;
-                            key
-                        }
-                    };
-
-                    let db = DBConnectionManager::get(cx);
-                    let session_key_bytes = rmp_serde::to_vec(&session_key).unwrap();
-
-                    Tokio::spawn(cx, {
-                        let server_ip = server_ip.clone();
-
-                        async move {
-                            let registry = DBConnectionManager::get_registry(&db).await;
-                            let mut registry: registry::ActiveModel = registry.into();
-
-                            registry.session_key = Set(Some(session_key_bytes));
-                            registry.connected_server = Set(Some(server_ip.into()));
-
-                            registry.update(&db).await.unwrap();
-                        }
-                    })
-                    .await?;
-
-                    let data: Result<(), LoginError> = connection
-                        .execute(
-                            "Login",
-                            &LoginPayload {
-                                session_key: session_key.clone(),
-                            },
-                        )
-                        .await
-                        .expect("invalid params");
-
-                    data.expect("We just logged in, it should not fail");
-
-                    // Notify parent component that we're logged in
-                    this.update(cx, |_, cx| {
-                        cx.emit((
-                            UserId::new(session_key.body.user_id),
-                            connection,
-                            RpcConnectionInfo {
-                                server_ip: server_ip.into(),
-                            },
-                        ));
-                    })
-                    .unwrap();
-                }
-                Err(err) => match err {
-                    APIError::Err(GetSessionKeyError::UserAlreadyExists) => {
-                        tx.send(ConnectionResult::Failed("incorrect password".to_string()))
-                            .await?;
-                    }
-                    _ => {
-                        tx.send(ConnectionResult::Failed(format!("{err:?}")))
-                            .await?
-                    }
-                },
-            }
-
-            this.update(cx, |this, cx| {
-                this.is_connecting = false;
-
-                cx.notify();
-            })
-            .ok();
-
-            Ok::<_, anyhow::Error>(())
-        })
-        .detach();
+    pub fn is_connecting(mut self, value: bool) -> Self {
+        self.is_connecting = value;
+        self
     }
 }
 
-impl LoginScreen {
-    fn create_input(&self, state: &Entity<InputState>) -> Input {
-        Input::new(state)
-            .border_1()
-            .rounded_md()
-            .disabled(self.is_connecting)
-    }
-}
+impl RenderOnce for LoginScreen {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let create_input = |state: &Entity<InputState>| {
+            Input::new(state)
+                .border_1()
+                .rounded_md()
+                .disabled(self.is_connecting)
+        };
 
-impl Render for LoginScreen {
-    fn render(
-        &mut self,
-        _window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<Self>,
-    ) -> impl IntoElement {
+        let info = self.connection_info.read(cx);
+
         // Background container
         div()
             .id("login-card")
@@ -296,30 +162,32 @@ impl Render for LoginScreen {
                                 div()
                                     .mb_2()
                                     .child(Label::new("Username").text_xs())
-                                    .child(self.create_input(&self.username)),
+                                    .child(create_input(&info.username)),
                             )
                             .child(
                                 div()
                                     .child(Label::new("Password").text_xs())
-                                    .child(self.create_input(&self.password)),
+                                    .child(create_input(&info.password)),
                             )
                             .child(Separator::horizontal().mt_4().mb_4())
                             .child(
                                 div()
                                     .mb_2()
                                     .child(Label::new("Server IP").text_xs())
-                                    .child(self.create_input(&self.server_address)),
+                                    .child(create_input(&info.server_address)),
                             )
                             .child(
                                 Button::new("login-btn")
                                     .mt_4()
                                     .label("Login")
                                     .primary()
-                                    .disabled(!self.is_form_valid || self.is_connecting)
-                                    .loading(self.is_connecting)
-                                    .loading_icon(Icon::new(IconName::Loader))
-                                    .when(self.is_connecting, |this| this.label("Connecting..."))
-                                    .on_click(cx.listener(Self::login_btn_click)),
+                                    .disabled(!self.is_connecting && !info.is_valid(cx))
+                                    .when(self.is_connecting, |this| {
+                                        this.label("Stop connection...")
+                                    })
+                                    .when_some(self.on_click, |this, on_click| {
+                                        this.on_click(on_click)
+                                    }),
                             ),
                     ),
             )
