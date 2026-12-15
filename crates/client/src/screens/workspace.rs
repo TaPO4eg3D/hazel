@@ -1,11 +1,16 @@
+use std::rc::Rc;
+
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement as _, Render, Styled, Window,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
+    Render, Styled, Window,
     base::StyledExt as _,
     component::{
         resizable::{h_resizable, resizable_panel},
         separator::Separator,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 use rpc::{client::ClientConnection, models::markers::UserId};
 
@@ -28,6 +33,8 @@ pub struct WorkspaceScreen {
     voice_card: Entity<CollapsableCardState>,
 }
 
+impl EventEmitter<()> for WorkspaceScreen {}
+
 impl WorkspaceScreen {
     pub fn new(
         window: &mut Window,
@@ -44,12 +51,22 @@ impl WorkspaceScreen {
         let voice_card = cx.new(|_| CollapsableCardState::new(false));
 
         connection_state.update(cx, |this, cx| {
-            this.fetch_voice_channels(cx);
+            // TODO: In theory these two calls can also block the drop
+            // of the WorkspaceScreen.
+            //
+            // Every request to the server should register itself into a some kind
+            // of register that will be dropped along with the ServerConnectionState
+            cx.spawn(this.fetch_voice_channels()).detach();
             cx.spawn(this.fetch_connected_clients()).detach();
 
-            this.watch_voice_channel_updates(cx);
-            this.watch_streaming_state_updates(cx);
-            cx.spawn(this.watch_connected_clients_updates()).detach();
+            this._tasks
+                .push(cx.spawn(this.watch_voice_channel_updates()));
+            this._tasks
+                .push(cx.spawn(this.watch_device_registry_updates()));
+            this._tasks
+                .push(cx.spawn(this.watch_streaming_state_updates()));
+            this._tasks
+                .push(cx.spawn(this.watch_connected_clients_updates()));
         });
 
         Self {
@@ -63,7 +80,7 @@ impl WorkspaceScreen {
 }
 
 impl Render for WorkspaceScreen {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_resizable("my-layout")
             .on_resize(|state, _window, cx| {
                 // Handle resize event
@@ -93,10 +110,12 @@ impl Render for WorkspaceScreen {
                     .child(CallRoom::new(&self.streaming))
                     .into_any_element(),
             )
-            .child(
-                resizable_panel()
-                    .size_range(px(254.)..px(288.))
-                    .child(RightSidebar::new(&self.streaming)),
-            )
+            .child(resizable_panel().size_range(px(254.)..px(288.)).child(
+                RightSidebar::new(&self.streaming).on_disconnect(cx.listener(
+                    |_this, _ev, _window, cx| {
+                        cx.emit(());
+                    },
+                )),
+            ))
     }
 }

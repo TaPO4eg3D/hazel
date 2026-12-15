@@ -8,7 +8,7 @@ use clap::Parser;
 
 use gpui_kit::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, IntoElement, ParentElement as _,
-    Render, Styled as _, Task, Window, WindowOptions, application,
+    Render, Styled as _, Subscription, Task, Window, WindowOptions, application,
     base::Root,
     component::{Theme, ThemeRegistry, WindowExt},
     div,
@@ -43,6 +43,7 @@ pub struct MainWindow {
     connection_task: Option<Task<Result<()>>>,
     connection_info: Entity<ConnectionInfo>,
 
+    disconnect_subscription: Option<Subscription>,
     workspace_screen: Option<Entity<WorkspaceScreen>>,
 }
 
@@ -95,7 +96,7 @@ impl MainWindow {
 
                         if result.is_ok() {
                             this.update_in(cx, |this, window, cx| {
-                                this.workspace_screen = Some(cx.new(|cx| {
+                                let workspace_screen = cx.new(|cx| {
                                     WorkspaceScreen::new(
                                         window,
                                         cx,
@@ -105,7 +106,18 @@ impl MainWindow {
                                             server_address: info.server_address.clone(),
                                         },
                                     )
-                                }));
+                                });
+
+                                this.disconnect_subscription = Some(cx.subscribe(
+                                    &workspace_screen,
+                                    |this, _view, _ev, cx| {
+                                        this.disconnect_subscription = None;
+                                        this.workspace_screen = None;
+
+                                        cx.notify();
+                                    },
+                                ));
+                                this.workspace_screen = Some(workspace_screen);
 
                                 cx.notify();
                             })?;
@@ -202,7 +214,7 @@ impl MainWindow {
                         data.expect("We just logged in, it should not fail");
 
                         this.update_in(cx, |this, window, cx| {
-                            this.workspace_screen = Some(cx.new(|cx| {
+                            let workspace_screen = cx.new(|cx| {
                                 WorkspaceScreen::new(
                                     window,
                                     cx,
@@ -212,7 +224,16 @@ impl MainWindow {
                                         server_address: info.server_address.clone(),
                                     },
                                 )
-                            }));
+                            });
+
+                            this.disconnect_subscription =
+                                Some(cx.subscribe(&workspace_screen, |this, _view, _ev, cx| {
+                                    this.disconnect_subscription = None;
+                                    this.workspace_screen = None;
+
+                                    cx.notify();
+                                }));
+                            this.workspace_screen = Some(workspace_screen);
 
                             cx.notify();
                         })?;
@@ -308,6 +329,8 @@ fn main() {
                 let main_view = cx.new(|cx| MainWindow {
                     connection_task: None,
                     connection_info: cx.new(|cx| ConnectionInfo::new(window, cx)),
+
+                    disconnect_subscription: None,
                     workspace_screen: None,
                 });
 

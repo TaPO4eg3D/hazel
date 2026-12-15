@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
-    App, Entity, IntoElement, ParentElement as _, RenderOnce, Styled, Window,
+    App, ClickEvent, Entity, IntoElement, ParentElement as _, RenderOnce, Styled, Window,
     base::StyledExt,
     component::{
         Icon, Sizable as _, Size,
@@ -9,24 +9,37 @@ use gpui_kit::{
         label::Label,
         scroll::ScrollableElement,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 use rpc::models::auth::UserInfo;
 
 use crate::{assets::IconName, components::connection_state::ServerConnectionState};
 
 pub type ConnectedClients = Rc<RefCell<Vec<UserInfo>>>;
+type OnDisconnectCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct RightSidebar {
     state: Entity<ServerConnectionState>,
+    on_disconnect: Option<OnDisconnectCallback>,
 }
 
 impl RightSidebar {
     pub fn new(state: &Entity<ServerConnectionState>) -> Self {
         Self {
             state: state.clone(),
+            on_disconnect: None,
         }
+    }
+
+    pub fn on_disconnect(
+        mut self,
+        on_disconnect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_disconnect = Some(Box::new(on_disconnect));
+        self
     }
 }
 
@@ -69,7 +82,10 @@ impl RenderOnce for RightSidebar {
                 Button::new("disconnect-btn")
                     .mt_2()
                     .label("Disconnect")
-                    .danger(),
+                    .danger()
+                    .when_some(self.on_disconnect, |this, on_disconnect| {
+                        this.on_click(on_disconnect)
+                    }),
             )
     }
 }

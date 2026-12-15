@@ -221,6 +221,8 @@ pub struct ServerConnectionState {
     pub preview_frame: Option<DMABuffer>,
     #[cfg(target_os = "linux")]
     pub watching_frame: Option<DMABuffer>,
+
+    pub _tasks: Vec<Task<()>>,
 }
 
 impl ServerConnectionState {
@@ -272,6 +274,8 @@ impl ServerConnectionState {
 
             streaming: Rc::new(StreamingState::new()),
             noise_reduction: NoiseReductionAlgorithm::RNNoise,
+
+            _tasks: vec![],
         };
 
         cx.subscribe(&state.capture_volume, |this, state, _, cx| {
@@ -419,6 +423,7 @@ impl ServerConnectionState {
             return;
         }
 
+        let fetch_voice_channels = self.fetch_voice_channels();
         cx.spawn(async move |this, cx| {
             let Some((user_id, server_ip, connection)) = this
                 .read_with(cx, |this, _cx| {
@@ -437,7 +442,7 @@ impl ServerConnectionState {
                 JoinVoiceChannel::execute(&connection, &JoinVoiceChannelPayload { channel_id: id })
                     .await;
 
-            Self::fetch_channels_inner(&this, cx).await;
+            fetch_voice_channels(this.clone(), cx).await;
             this.update(cx, |this, cx| {
                 let streaming = this.streaming.clone();
 
@@ -494,47 +499,45 @@ impl ServerConnectionState {
         .detach();
     }
 
-    async fn fetch_channels_inner(this: &WeakEntity<Self>, cx: &mut AsyncApp) {
-        let Some(connection) = this.read_with(cx, |this, _cx| this.rpc.clone()).ok() else {
-            return;
-        };
+    pub fn fetch_voice_channels(&self) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let connection = self.rpc.clone();
 
-        let response = GetVoiceChannels::execute(&connection, &Empty).await;
+        async move |this, cx| {
+            let response = GetVoiceChannels::execute(&connection, &Empty).await;
 
-        let Ok(channels) = response else {
-            // TODO: Send notification with an error
-            return;
-        };
+            let Ok(channels) = response else {
+                // TODO: Send notification with an error
+                return;
+            };
 
-        this.update(cx, move |this, cx| {
-            this.voice_channels = channels
-                .into_iter()
-                .map(|channel| VoiceChannel {
-                    id: channel.id,
-                    name: channel.name.into(),
-                    is_active: false,
-                    members: channel
-                        .members
-                        .into_iter()
-                        .map(|member| {
-                            VoiceChannelMember::new(member.id, member.name.into(), member.state, cx)
-                        })
-                        .collect(),
-                })
-                .collect();
-        })
-        .ok();
-    }
-
-    pub fn fetch_voice_channels(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async |this, cx| {
-            Self::fetch_channels_inner(&this, cx).await;
-        })
-        .detach();
+            this.update(cx, move |this, cx| {
+                this.voice_channels = channels
+                    .into_iter()
+                    .map(|channel| VoiceChannel {
+                        id: channel.id,
+                        name: channel.name.into(),
+                        is_active: false,
+                        members: channel
+                            .members
+                            .into_iter()
+                            .map(|member| {
+                                VoiceChannelMember::new(
+                                    member.id,
+                                    member.name.into(),
+                                    member.state,
+                                    cx,
+                                )
+                            })
+                            .collect(),
+                    })
+                    .collect();
+            })
+            .ok();
+        }
     }
 
     pub fn fetch_connected_clients(
-        &mut self,
+        &self,
     ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
         let connection = self.rpc.clone();
 
@@ -556,7 +559,7 @@ impl ServerConnectionState {
     }
 
     pub fn watch_connected_clients_updates(
-        &mut self,
+        &self,
     ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
         let connection = self.rpc.clone();
 
@@ -582,13 +585,15 @@ impl ServerConnectionState {
         }
     }
 
-    pub fn watch_voice_channel_updates(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let Some(connection) = this.read_with(cx, |this, _cx| this.rpc.clone()).ok() else {
-                return;
-            };
+    pub fn watch_voice_channel_updates(
+        &self,
+    ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let connection = self.rpc.clone();
+        let fetch_voice_channels = self.fetch_voice_channels();
 
+        async move |this, cx| {
             let mut subscription = connection.subscribe::<VoiceChannelUpdate>();
+
             while let Some(event) = subscription.recv().await {
                 let channel_id = event.channel_id;
                 let channel = this
@@ -602,7 +607,7 @@ impl ServerConnectionState {
                         .read_with(cx, |this, _cx| this.get_active_channel().cloned())
                         .unwrap();
 
-                    Self::fetch_channels_inner(&this, cx).await;
+                    fetch_voice_channels(this.clone(), cx).await;
 
                     if let Some(channel) = active_channel {
                         this.update(cx, move |this, cx| {
@@ -688,12 +693,13 @@ impl ServerConnectionState {
                     }
                 }
             }
-        })
-        .detach();
+        }
     }
 
-    pub fn watch_streaming_state_updates(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    pub fn watch_device_registry_updates(
+        &self,
+    ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        async move |this, cx| {
             let mut subscription = this
                 .read_with(cx, |this, _cx| this.streaming.get_device_registry())
                 .unwrap()
@@ -713,10 +719,13 @@ impl ServerConnectionState {
                 })
                 .ok();
             }
-        })
-        .detach();
+        }
+    }
 
-        cx.spawn(async move |this, cx| {
+    pub fn watch_streaming_state_updates(
+        &self,
+    ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        async move |this, cx| {
             let Some(self_id) = this.read_with(cx, |this, _cx| this.user_id).ok() else {
                 return;
             };
@@ -749,8 +758,7 @@ impl ServerConnectionState {
                 })
                 .ok();
             }
-        })
-        .detach();
+        }
     }
 
     #[cfg(target_os = "linux")]
