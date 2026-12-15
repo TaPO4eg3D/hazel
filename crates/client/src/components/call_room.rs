@@ -11,6 +11,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         label::Label,
         select::{Select, SelectItem, SelectState},
+        separator::Separator,
     },
     div,
     prelude::FluentBuilder,
@@ -177,15 +178,109 @@ impl RenderOnce for ScreenSpace {
     ) -> impl gpui_kit::IntoElement {
         let state = self.streaming.read(cx);
 
-        div()
-            .v_flex()
-            .rounded_xl()
-            .border_1()
-            .size_full()
-            .border_color(cx.theme().secondary)
-            .when_else(
-                self.show_configuration,
-                |this| {
+        div().v_flex().rounded_xl().size_full().when_else(
+            self.show_configuration,
+            |this| {
+                this.child(
+                    div()
+                        .v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .v_flex()
+                                .max_size_80()
+                                .w_full()
+                                .p_4()
+                                .gap_4()
+                                .child(Select::new(&self.select_state).w_full())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("screencast-decline-config")
+                                                .label("Cancel")
+                                                .danger()
+                                                .flex_1()
+                                                .when_some(
+                                                    self.on_config.clone(),
+                                                    |this, on_config| {
+                                                        this.on_click(move |_, window, cx| {
+                                                            on_config(&None, window, cx);
+                                                        })
+                                                    },
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("screencast-accept-config")
+                                                .label("Confirm")
+                                                .flex_1()
+                                                .when_some(self.on_config, |this, on_config| {
+                                                    this.on_click(move |_, window, cx| {
+                                                        let select = self.select_state.read(cx);
+
+                                                        on_config(
+                                                            &select.selected_value().cloned(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })
+                                                }),
+                                        ),
+                                ),
+                        ),
+                )
+            },
+            |this| {
+                // When we do not display configuration
+                #[cfg(target_os = "linux")]
+                let this = {
+                    this.when_some(state.preview_frame.as_ref(), |this, frame| {
+                        this.child(surface(frame.clone()).size_full())
+                    })
+                    .when_some(state.watching_frame.as_ref(), |this, frame| {
+                        this.child(surface(frame.clone()).size_full())
+                    })
+                    .when(
+                        state.is_watching_stream() && state.watching_frame.is_none(),
+                        |this| {
+                            use gpui_kit::{
+                                component::{Sizable as _, label::Label, spinner::Spinner},
+                                px,
+                            };
+
+                            this.child(
+                                div()
+                                    .v_flex()
+                                    .size_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_center()
+                                            .items_center()
+                                            .child(Spinner::new().with_size(px(64.))),
+                                    )
+                                    .child(
+                                        Label::new("Loading your stream...")
+                                            .mt_4()
+                                            .text_base()
+                                            .font_semibold(),
+                                    ),
+                            )
+                        },
+                    )
+                };
+
+                let is_stream_playing = cfg_select! {
+                    target_os = "linux" => state.is_streaming() || state.is_watching_stream(),
+                    _ => false,
+                };
+
+                this.when(!is_stream_playing, |this| {
                     this.child(
                         div()
                             .v_flex()
@@ -194,147 +289,39 @@ impl RenderOnce for ScreenSpace {
                             .justify_center()
                             .child(
                                 div()
-                                    .v_flex()
-                                    .max_size_80()
-                                    .w_full()
-                                    .p_4()
-                                    .gap_4()
-                                    .child(Select::new(&self.select_state).w_full())
+                                    .flex()
+                                    .justify_center()
+                                    .items_center()
+                                    .size_16()
+                                    .rounded_full()
                                     .child(
-                                        div()
-                                            .flex()
-                                            .gap_2()
-                                            .child(
-                                                Button::new("screencast-decline-config")
-                                                    .label("Cancel")
-                                                    .danger()
-                                                    .flex_1()
-                                                    .when_some(
-                                                        self.on_config.clone(),
-                                                        |this, on_config| {
-                                                            this.on_click(move |_, window, cx| {
-                                                                on_config(&None, window, cx);
-                                                            })
-                                                        },
-                                                    ),
-                                            )
-                                            .child(
-                                                Button::new("screencast-accept-config")
-                                                    .label("Confirm")
-                                                    .flex_1()
-                                                    .when_some(
-                                                        self.on_config,
-                                                        |this, on_config| {
-                                                            this.on_click(move |_, window, cx| {
-                                                                let select =
-                                                                    self.select_state.read(cx);
-
-                                                                on_config(
-                                                                    &select
-                                                                        .selected_value()
-                                                                        .cloned(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            })
-                                                        },
-                                                    ),
-                                            ),
-                                    ),
+                                        Icon::new(IconName::ScreenShare)
+                                            .with_size(Size::Large)
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .bg(cx.theme().secondary),
+                            )
+                            .child(
+                                Label::new("Stream is not selected")
+                                    .mt_4()
+                                    .text_base()
+                                    .font_semibold(),
+                            )
+                            .child(
+                                Label::new(
+                                    "Only one stream can be selected at a time. \
+                                    Right click on a member and select \"Watch stream\" option",
+                                )
+                                .mt_2()
+                                .max_w_112()
+                                .text_center()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground),
                             ),
                     )
-                },
-                |this| {
-                    // When we do not display configuration
-                    #[cfg(target_os = "linux")]
-                    let this = {
-                        this.when_some(state.preview_frame.as_ref(), |this, frame| {
-                            this.child(surface(frame.clone()).size_full())
-                        })
-                        .when_some(state.watching_frame.as_ref(), |this, frame| {
-                            this.child(surface(frame.clone()).size_full())
-                        })
-                        .when(
-                            state.is_watching_stream() && state.watching_frame.is_none(),
-                            |this| {
-                                use gpui_kit::{
-                                    component::{Sizable as _, label::Label, spinner::Spinner},
-                                    px,
-                                };
-
-                                this.child(
-                                    div()
-                                        .v_flex()
-                                        .size_full()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .justify_center()
-                                                .items_center()
-                                                .child(Spinner::new().with_size(px(64.))),
-                                        )
-                                        .child(
-                                            Label::new("Loading your stream...")
-                                                .mt_4()
-                                                .text_base()
-                                                .font_semibold(),
-                                        ),
-                                )
-                            },
-                        )
-                    };
-
-                    let is_stream_playing = cfg_select! {
-                        target_os = "linux" => state.is_streaming() || state.is_watching_stream(),
-                        _ => false,
-                    };
-
-                    this.when(!is_stream_playing, |this| {
-                        this.child(
-                            div()
-                                .v_flex()
-                                .size_full()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_center()
-                                        .items_center()
-                                        .size_16()
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(cx.theme().muted_foreground)
-                                        .child(
-                                            Icon::new(IconName::ScreenShare)
-                                                .with_size(Size::Large)
-                                                .text_color(cx.theme().muted_foreground),
-                                        )
-                                        .bg(cx.theme().secondary),
-                                )
-                                .child(
-                                    Label::new("Stream is not selected")
-                                        .mt_4()
-                                        .text_base()
-                                        .font_semibold(),
-                                )
-                                .child(
-                                    Label::new(
-                                        "Only one stream can be selected at a time. \
-                                    Right click on a member and select \"Watch stream\" option",
-                                    )
-                                    .mt_2()
-                                    .max_w_112()
-                                    .text_center()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground),
-                                ),
-                        )
-                    })
-                },
-            )
+                })
+            },
+        )
     }
 }
 
@@ -384,19 +371,15 @@ impl RenderOnce for ControlPanel {
         });
 
         div()
-            .p_4()
             .flex()
             .items_center()
             .rounded_xl()
-            .border_1()
             .w_full()
-            .border_color(cx.theme().secondary)
             .when(is_streaming, |this| {
                 this.child(
                     Button::new("stop-streaming")
                         .icon(IconName::ScreenShare)
-                        .label("Stop streaming")
-                        .max_w_64()
+                        .rounded_3xl()
                         .w_full()
                         .danger()
                         .on_click(window.listener_for(&self.streaming, |this, _, window, cx| {
@@ -409,8 +392,7 @@ impl RenderOnce for ControlPanel {
                 this.child(
                     Button::new("stop-watching")
                         .icon(IconName::ScreenShare)
-                        .label("Stop watching")
-                        .max_w_64()
+                        .rounded_3xl()
                         .w_full()
                         .danger()
                         .on_click(window.listener_for(&self.streaming, |this, _, window, cx| {
@@ -423,9 +405,7 @@ impl RenderOnce for ControlPanel {
                 this.child(
                     Button::new("start-streaming")
                         .icon(IconName::ScreenShare)
-                        .label("Share screen")
-                        .max_w_64()
-                        .w_full()
+                        .rounded_3xl()
                         .disabled(self.disabled)
                         .when(!can_stream, |this| {
                             this.disabled(!can_stream)
@@ -437,15 +417,5 @@ impl RenderOnce for ControlPanel {
                         .primary(),
                 )
             })
-            .child(
-                Label::new(if is_streaming {
-                    "Your screen preview is playing"
-                } else {
-                    "No stream is playing"
-                })
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .ml_auto(),
-            )
     }
 }

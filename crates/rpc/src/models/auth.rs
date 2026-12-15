@@ -66,7 +66,7 @@ pub struct SessionKey {
 
 impl SessionKey {
     pub fn new(user_id: i32, key: &[u8]) -> Self {
-        let expires_at = Utc::now() + Duration::days(1); // TODO: Change it
+        let expires_at = Utc::now() + Duration::days(365); // TODO: Change it
         let timestamp = expires_at.timestamp();
 
         let body = SessionKeyBody {
