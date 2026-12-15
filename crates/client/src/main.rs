@@ -10,7 +10,7 @@ use gpui_kit::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, IntoElement, ParentElement as _,
     Render, Styled as _, Task, Window, WindowOptions, application,
     base::Root,
-    component::{Theme, ThemeRegistry, WindowExt, input::InputContentType::Password},
+    component::{Theme, ThemeRegistry, WindowExt},
     div,
 };
 

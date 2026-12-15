@@ -11,8 +11,8 @@ use dashmap::DashMap;
 use rpc::{
     models::{
         common::{APIError, RPCNotification, ServerErr},
-        general::{UserConnectionUpdate, UserConnectionUpdateMessage},
         markers::{TaggedEntity, TextChannelId, UserId, VoiceChannelId},
+        users::{UserConnectionUpdate, UserConnectionUpdateMessage},
         voice_channels::{
             VideoSessionParams, VoiceChannelUpdate, VoiceChannelUpdateMessage,
             VoiceChannelUserState,
@@ -183,7 +183,7 @@ impl ConnectionStateInner {
         state.disconnect(self.get_user_id());
         self.disconnect_from_voice_channel(state);
 
-        let (Some(user_id), Some(channel_id)) = (user_id, channel_id) else {
+        let Some(user_id) = user_id else {
             return;
         };
 
@@ -194,12 +194,14 @@ impl ConnectionStateInner {
             .collect::<Vec<_>>();
 
         for writer in writers {
-            VoiceChannelUpdate {
-                channel_id,
-                message: VoiceChannelUpdateMessage::UserDisconnected(user_id),
+            if let Some(channel_id) = channel_id {
+                VoiceChannelUpdate {
+                    channel_id,
+                    message: VoiceChannelUpdateMessage::UserDisconnected(user_id),
+                }
+                .notify(&writer)
+                .await;
             }
-            .notify(&writer)
-            .await;
 
             UserConnectionUpdate {
                 user_id,

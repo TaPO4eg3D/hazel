@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     rc::Rc,
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -27,6 +28,7 @@ use rpc::{
         auth::{GetUserInfo, GetUserPayload},
         common::RPCMethod as _,
         markers::{UserId, VoiceChannelId},
+        users::{GetConnectedUsers, UserConnectionUpdate, UserConnectionUpdateMessage},
         voice_channels::{
             GetVoiceChannels, JoinScreenCast, JoinScreenCastRequest, JoinVoiceChannel,
             JoinVoiceChannelPayload, LeaveScreenCast, LeaveScreenCastRequest, LeaveVoiceChannel,
@@ -195,6 +197,7 @@ pub struct ServerConnectionState {
     pub streaming: Rc<StreamingState>,
 
     pub voice_channels: Vec<VoiceChannel>,
+    pub connected_clients: BTreeMap<i32, SharedString>,
 
     pub capture_volume: Entity<SliderState>,
     pub playback_volume: Entity<SliderState>,
@@ -209,7 +212,6 @@ pub struct ServerConnectionState {
 
     screencast_preview_task: Option<Task<()>>,
     watching_frame_task: Option<Task<()>>,
-    connection_status_task: Option<Task<()>>,
 
     /// In future we will support multiple streams
     /// at the same time. This field is to please API
@@ -236,7 +238,6 @@ impl ServerConnectionState {
 
             screencast_preview_task: None,
             watching_frame_task: None,
-            connection_status_task: None,
 
             #[cfg(target_os = "linux")]
             preview_frame: None,
@@ -244,6 +245,7 @@ impl ServerConnectionState {
             watching_frame: None,
 
             voice_channels: vec![],
+            connected_clients: BTreeMap::new(),
 
             capture_volume: cx.new(|_| {
                 SliderState::new()
@@ -529,6 +531,55 @@ impl ServerConnectionState {
             Self::fetch_channels_inner(&this, cx).await;
         })
         .detach();
+    }
+
+    pub fn fetch_connected_clients(
+        &mut self,
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let connection = self.rpc.clone();
+
+        async move |this, cx| {
+            let Ok(users) = GetConnectedUsers::execute(&connection, &()).await else {
+                return;
+            };
+
+            this.update(cx, |this, cx| {
+                for user in users {
+                    this.connected_clients
+                        .insert(user.id.value, SharedString::new(user.username));
+                }
+
+                cx.notify();
+            })
+            .ok();
+        }
+    }
+
+    pub fn watch_connected_clients_updates(
+        &mut self,
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let connection = self.rpc.clone();
+
+        async move |this, cx| {
+            let mut subscription = connection.subscribe::<UserConnectionUpdate>();
+
+            while let Some(event) = subscription.recv().await {
+                this.update(cx, move |this, cx| {
+                    match event.message {
+                        UserConnectionUpdateMessage::UserConnected(user) => {
+                            this.connected_clients
+                                .insert(user.id.value, SharedString::new(user.username));
+                        }
+                        UserConnectionUpdateMessage::UserDisconnected => {
+                            this.connected_clients.remove(&event.user_id.value);
+                        }
+                    }
+
+                    cx.notify();
+                })
+                .ok();
+            }
+        }
     }
 
     pub fn watch_voice_channel_updates(&mut self, cx: &mut Context<Self>) {

@@ -17,6 +17,7 @@ use crate::components::{
     left_sidebar::{
         ControlPanel, text_channels::TextChannelsComponent, voice_channels::VoiceChannelsComponent,
     },
+    right_sidebar::RightSidebar,
 };
 
 pub struct WorkspaceScreen {
@@ -44,9 +45,11 @@ impl WorkspaceScreen {
 
         connection_state.update(cx, |this, cx| {
             this.fetch_voice_channels(cx);
+            cx.spawn(this.fetch_connected_clients()).detach();
 
             this.watch_voice_channel_updates(cx);
             this.watch_streaming_state_updates(cx);
+            cx.spawn(this.watch_connected_clients_updates()).detach();
         });
 
         Self {
@@ -89,6 +92,11 @@ impl Render for WorkspaceScreen {
                     .size_full()
                     .child(CallRoom::new(&self.streaming))
                     .into_any_element(),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(254.)..px(288.))
+                    .child(RightSidebar::new(&self.streaming)),
             )
     }
 }

@@ -7,8 +7,8 @@ use rpc::{
             SessionKey, UserInfo,
         },
         common::{APIError, APIResult, RPCMethod as _, RPCNotification},
-        general::{UserConnectionUpdate, UserConnectionUpdateMessage},
         markers::TaggedEntity,
+        users::{UserConnectionUpdate, UserConnectionUpdateMessage},
     },
     register_endpoints,
 };
@@ -97,7 +97,9 @@ impl NoAuthRPCHandle for Login {
             .await
             .map_err(DbErr::into_api_error)?
             .ok_or(APIError::Err(LoginError::UserNotFound))?;
+
         let user_id = user.tagged_id();
+        let username = user.username.clone();
 
         {
             let mut state = connection_state.write()?;
@@ -113,7 +115,10 @@ impl NoAuthRPCHandle for Login {
         for writer in writers {
             UserConnectionUpdate {
                 user_id,
-                message: UserConnectionUpdateMessage::UserConnected,
+                message: UserConnectionUpdateMessage::UserConnected(UserInfo {
+                    id: user_id,
+                    username: username.clone(),
+                }),
             }
             .notify(&writer)
             .await;

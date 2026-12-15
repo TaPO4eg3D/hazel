@@ -1,11 +1,18 @@
-use rpc_macros::RPCNotification;
+use rpc_macros::{RPCNotification, rpc_method};
 use serde::{Deserialize, Serialize};
 
-use crate::models::markers::UserId;
+use crate::models::{auth::UserInfo, markers::UserId};
+
+#[rpc_method]
+pub struct GetConnectedUsers {
+    request: (),
+    response: Vec<UserInfo>,
+    error: (),
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum UserConnectionUpdateMessage {
-    UserConnected,
+    UserConnected(UserInfo),
     UserDisconnected,
 }
 

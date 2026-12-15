@@ -1,0 +1,48 @@
+use rpc::{
+    models::{
+        auth::UserInfo,
+        common::{APIResult, RPCMethod as _},
+        markers::UserId,
+        users::GetConnectedUsers,
+    },
+    register_endpoints,
+};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+use crate::{
+    api::common::{DbErrReponseCompat, RPCHandle},
+    entity::user,
+    state::{AppRouter, AppState, ConnectionState},
+};
+
+// TODO: Will be very slow with lots of users but it's fine for now
+impl RPCHandle for GetConnectedUsers {
+    async fn handle(
+        app_state: AppState,
+        _connection_state: ConnectionState,
+        _req: (),
+    ) -> APIResult<Vec<UserInfo>, Self::ResponseError> {
+        let connected_clients = app_state
+            .connected_clients
+            .iter()
+            .map(|client| client.key().value);
+
+        let users = user::Entity::find()
+            .filter(user::Column::Id.is_in(connected_clients))
+            .all(&app_state.db)
+            .await
+            .map_err(|err| err.into_api_error())?;
+
+        Ok(users
+            .into_iter()
+            .map(|user| UserInfo {
+                id: UserId::new(user.id),
+                username: user.username,
+            })
+            .collect())
+    }
+}
+
+pub fn register(router: AppRouter) -> AppRouter {
+    register_endpoints!(router, GetConnectedUsers)
+}

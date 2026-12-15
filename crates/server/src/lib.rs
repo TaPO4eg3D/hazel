@@ -31,6 +31,7 @@ pub async fn start_server(config: Config) {
     });
 
     let router = crate::api::auth::register(router);
+    let router = crate::api::users::register(router);
     let router = crate::api::voice_channels::register(router);
 
     let tcp_addr = config.tcp_addr.clone();

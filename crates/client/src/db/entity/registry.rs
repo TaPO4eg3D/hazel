@@ -7,7 +7,7 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
     pub session_key: Option<Vec<u8>>,
-    pub connected_server: Option<String>,
+    pub last_connected_server: Option<String>,
 }
 
 impl ActiveModelBehavior for ActiveModel {}
