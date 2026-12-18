@@ -1343,9 +1343,9 @@ dependencies = [
  "rnnoise-sys",
  "rpc",
  "smallvec",
- "smol",
  "streaming_common",
  "thread-priority",
+ "tokio",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -1678,7 +1678,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -2607,7 +2607,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3213,13 +3213,13 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.57.0",
 ]
 
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -3758,7 +3758,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3993,7 +3993,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4021,7 +4021,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4038,7 +4038,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -4053,7 +4053,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "async-task",
@@ -4093,7 +4093,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4114,7 +4114,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix 0.24.2",
@@ -4156,7 +4156,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_macos 0.27.3",
@@ -4226,7 +4226,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4256,7 +4256,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
@@ -4284,7 +4284,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -4292,7 +4292,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "etagere 0.3.1",
@@ -4335,7 +4335,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "ash",
@@ -4379,7 +4379,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "async-task",
  "backtrace",
@@ -4394,7 +4394,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "schemars",
  "serde",
@@ -4414,7 +4414,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "heapless",
  "rayon",
@@ -4435,7 +4435,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/TaPO4eg3D/gpui.git#483564b15841b93d0bffd3bc6dcb38880ffa9948"
+source = "git+https://github.com/TaPO4eg3D/gpui.git#347427befd67a2b8f23c1b62d43a4ebd02578ef6"
 dependencies = [
  "anyhow",
  "log",
@@ -4852,7 +4852,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -5184,7 +5184,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi 0.5.3",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6806,15 +6806,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ordered-float"
-version = "5.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "ordered-stream"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7442,7 +7433,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8125,7 +8116,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8350,7 +8341,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "546040c653a705e60ec65ecd3191a809603734bebbc225775916dea9ae409b31"
 dependencies = [
  "chrono",
- "ordered-float 4.6.0",
+ "ordered-float",
  "rust_decimal",
  "sea-query-derive",
  "serde_json",
@@ -8469,7 +8460,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets 0.12.18",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -8642,7 +8633,7 @@ version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
- "dirs 6.0.0",
+ "dirs 5.0.1",
 ]
 
 [[package]]
@@ -9352,7 +9343,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9443,7 +9434,7 @@ dependencies = [
  "libc",
  "log",
  "rustversion",
- "windows 0.62.2",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -10623,7 +10614,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "once_cell",
- "ordered-float 5.5.1",
+ "ordered-float",
  "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
@@ -10678,7 +10669,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
- "ordered-float 5.5.1",
+ "ordered-float",
  "profiling",
  "range-alloc",
  "raw-window-handle",
@@ -10809,7 +10800,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

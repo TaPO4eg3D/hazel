@@ -38,7 +38,7 @@ impl CaptureNotifier {
         }
     }
 
-    pub fn wait(&self, timeout: Duration) -> WaitResult {
+    pub fn wait(&self, timeout: Option<Duration>) -> WaitResult {
         let mut state = self.inner.state.lock().unwrap();
 
         let mut timed_out = false;
@@ -46,6 +46,10 @@ impl CaptureNotifier {
             if timed_out {
                 return WaitResult::Timeout;
             }
+
+            let Some(timeout) = timeout else {
+                return WaitResult::Timeout;
+            };
 
             let (guard, result) = self.inner.condvar.wait_timeout(state, timeout).unwrap();
 

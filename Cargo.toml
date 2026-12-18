@@ -71,6 +71,9 @@ features = ["derive"]
 inherits = "release"
 debug = true
 
+[profile.release]
+strip = "symbols"
+
 [patch.crates-io]
 # Fix building Opus crate on modern CMAKE
 audiopus_sys = { git = "https://github.com/sevenc-nanashi/audiopus_sys", rev = '00e9d16' }

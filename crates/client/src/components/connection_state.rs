@@ -1,12 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, atomic::Ordering},
-    time::Duration,
-};
+use std::{collections::BTreeMap, rc::Rc};
 
-use atomic_enum::atomic_enum;
-use capture::audio::{AudioDevice, playback::AudioStreamingClientSharedState};
+use capture::audio::{AudioDevice, playback::PlaybackToUIMessage};
 
 #[cfg(target_os = "linux")]
 use capture::video::frames::{FrameRecv, frame_channel};
@@ -38,9 +32,8 @@ use rpc::{
         },
     },
 };
-use smol::stream::StreamExt as _;
 
-use crate::streaming::StreamingState;
+use crate::streaming::{StreamingState, StreamingToUIMessage};
 
 #[derive(Clone)]
 pub struct VoiceChannel {
@@ -49,12 +42,6 @@ pub struct VoiceChannel {
 
     pub is_active: bool,
     pub members: Vec<VoiceChannelMember>,
-}
-
-struct VoiceChannelMemberState {
-    playback: Arc<AudioStreamingClientSharedState>,
-
-    _subscription: Subscription,
 }
 
 #[derive(Clone)]
@@ -67,7 +54,7 @@ pub struct VoiceChannelMember {
 
     pub output_volume: Entity<SliderState>,
 
-    shared: Option<Entity<VoiceChannelMemberState>>,
+    _subscription: Option<Rc<Subscription>>,
 }
 
 impl VoiceChannelMember {
@@ -91,27 +78,9 @@ impl VoiceChannelMember {
             state,
             is_talking: false,
             output_volume,
-            shared: None,
+
+            _subscription: None,
         }
-    }
-
-    pub fn fetch_is_talking(
-        &mut self,
-        connected_user: UserId,
-        streaming: &Rc<StreamingState>,
-        cx: &Context<ServerConnectionState>,
-    ) -> bool {
-        let was_talking = self.is_talking;
-
-        self.is_talking = if connected_user == self.id {
-            streaming.is_talking()
-        } else if let Some(state) = self.shared.as_ref() {
-            state.read(cx).playback.is_talking.load(Ordering::Relaxed)
-        } else {
-            false
-        };
-
-        self.is_talking != was_talking
     }
 
     pub fn register(
@@ -119,44 +88,41 @@ impl VoiceChannelMember {
         streaming: &Rc<StreamingState>,
         cx: &mut Context<ServerConnectionState>,
     ) {
-        let playback_state = Arc::new(AudioStreamingClientSharedState::new(self.id.value));
+        let user_id = self.id;
 
-        let subscription = cx.subscribe(&self.output_volume, {
-            let playback_state = playback_state.clone();
-
-            move |_, _, ev, _| {
+        self._subscription = Some(Rc::new(cx.subscribe(&self.output_volume, {
+            move |this, _, ev, cx| {
                 let value = match ev {
                     SliderEvent::Change(SliderValue::Single(value)) => *value,
                     SliderEvent::Release(SliderValue::Single(value)) => *value,
                     _ => return,
                 };
 
-                playback_state
-                    .volume
-                    .store((value / 100.).powf(3.), Ordering::Relaxed);
+                let volume = (value / 100.).powf(3.);
+                // TODO: Throttle?
+                cx.spawn({
+                    let streaming = this.streaming.clone();
+
+                    async move |_this, _cx| {
+                        streaming.set_member_volume(user_id, volume).await;
+                    }
+                })
+                .detach();
             }
-        });
+        })));
 
-        let shared = cx.new({
-            let playback_state = playback_state.clone();
+        cx.spawn({
+            let streaming = streaming.clone();
 
-            move |_cx| VoiceChannelMemberState {
-                playback: playback_state.clone(),
-                _subscription: subscription,
+            async move |_this, _cx| {
+                streaming.register_voice_member(user_id).await;
             }
-        });
-
-        self.shared = Some(shared);
-        streaming.add_voice_member(Arc::downgrade(&playback_state));
-    }
-
-    pub fn unregister(&mut self) {
-        self.shared = None;
+        })
+        .detach();
     }
 }
 
-#[atomic_enum]
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 pub enum NoiseReductionAlgorithm {
     Disabled = 0,
     RNNoise,
@@ -282,8 +248,16 @@ impl ServerConnectionState {
             let state = state.read(cx);
 
             if let SliderValue::Single(value) = state.value() {
-                this.streaming
-                    .set_input_volume_modifier((value / 100.).powf(3.));
+                cx.spawn({
+                    let streaming = this.streaming.clone();
+
+                    async move |_this, _cx| {
+                        streaming
+                            .set_input_volume_modifier((value / 100.).powf(3.))
+                            .await;
+                    }
+                })
+                .detach();
             }
         })
         .detach();
@@ -313,7 +287,14 @@ impl ServerConnectionState {
         cx: &mut Context<Self>,
     ) {
         self.noise_reduction = noise_reduction;
-        self.streaming.set_noise_reduction(noise_reduction);
+        cx.spawn({
+            let streaming = self.streaming.clone();
+
+            async move |_this, _cx| {
+                streaming.set_noise_reduction(noise_reduction).await;
+            }
+        })
+        .detach();
 
         cx.notify();
     }
@@ -722,38 +703,57 @@ impl ServerConnectionState {
         }
     }
 
+    pub fn watch_playback_state_updates(
+        &self,
+    ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let streaming = self.streaming.clone();
+
+        async move |this, cx| {
+            while let Ok(msg) = streaming.subscribe_to_playback_updates().recv().await {
+                this.update(cx, |this, cx| match msg {
+                    PlaybackToUIMessage::IsTalking((user_id, is_talking)) => {
+                        let Some(member) = this.get_active_channel_mut().and_then(|channel| {
+                            channel
+                                .members
+                                .iter_mut()
+                                .find(|member| member.id == UserId::new(user_id))
+                        }) else {
+                            return;
+                        };
+
+                        member.is_talking = is_talking;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        }
+    }
+
     pub fn watch_streaming_state_updates(
         &self,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let self_id = self.user_id;
+        let streaming = self.streaming.clone();
+
         async move |this, cx| {
-            let Some(self_id) = this.read_with(cx, |this, _cx| this.user_id).ok() else {
-                return;
-            };
+            while let Ok(msg) = streaming.subscribe_to_streaming_updates().recv().await {
+                this.update(cx, |this, cx| match msg {
+                    StreamingToUIMessage::IsTalking(is_talking) => {
+                        let Some(member) = this.get_active_channel_mut().and_then(|channel| {
+                            channel
+                                .members
+                                .iter_mut()
+                                .find(|member| member.id == self_id)
+                        }) else {
+                            return;
+                        };
 
-            // Because we don't need to fetch this status very often
-            let mut timer = smol::Timer::interval(Duration::from_millis(100));
-
-            loop {
-                timer.next().await;
-
-                this.update(cx, |this, cx| {
-                    let mut updated = false;
-                    let capture_enabled = this.is_capture_enabled;
-
-                    let streaming = this.streaming.clone();
-                    if let Some(channel) = this.get_active_channel_mut() {
-                        for member in channel.members.iter_mut() {
-                            if member.id == self_id && !capture_enabled {
-                                member.is_talking = false;
-                            } else {
-                                updated =
-                                    member.fetch_is_talking(self_id, &streaming, cx) || updated;
-                            }
-                        }
-                    }
-
-                    if updated {
+                        member.is_talking = is_talking;
                         cx.notify();
+                    }
+                    StreamingToUIMessage::Latency(value) => {
+                        // TODO
                     }
                 })
                 .ok();

@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         label::Label,
         select::{Select, SelectItem, SelectState},
-        separator::Separator,
     },
     div,
     prelude::FluentBuilder,
@@ -380,7 +379,6 @@ impl RenderOnce for ControlPanel {
                     Button::new("stop-streaming")
                         .icon(IconName::ScreenShare)
                         .rounded_3xl()
-                        .w_full()
                         .danger()
                         .on_click(window.listener_for(&self.streaming, |this, _, window, cx| {
                             #[cfg(target_os = "linux")]
@@ -393,7 +391,6 @@ impl RenderOnce for ControlPanel {
                     Button::new("stop-watching")
                         .icon(IconName::ScreenShare)
                         .rounded_3xl()
-                        .w_full()
                         .danger()
                         .on_click(window.listener_for(&self.streaming, |this, _, window, cx| {
                             #[cfg(target_os = "linux")]

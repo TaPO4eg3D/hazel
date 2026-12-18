@@ -15,11 +15,11 @@ log = { workspace = true }
 
 bytes = { workspace = true }
 anyhow = { workspace = true }
-crossbeam = { workspace = true }
 atomic_float = { workspace = true }
 ringbuf = { workspace = true }
-smol = { workspace = true }
 rpc = { workspace = true }
+crossbeam = { workspace = true }
+tokio = { workspace = true }
 reed-solomon-simd = { workspace = true }
 
 streaming_common = { workspace = true }

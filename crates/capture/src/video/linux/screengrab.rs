@@ -54,10 +54,10 @@ use ringbuf::{
 use crate::{
     CaptureNotifier,
     video::{
-        encode::{EncoderParams, VulkanEncoder},
+        encode::{EncoderParams, VAAPIEncoder},
         frames::{FramePool, FrameRecv, FrameSender, frame_channel},
         linux::ActiveVideoStream,
-        wrapper::{DrmInfo, VulkanFrame},
+        wrapper::{DrmInfo, VaapiFrame},
     },
 };
 
@@ -105,8 +105,8 @@ fn make_pod(buffer: &mut Vec<u8>, object: pw::spa::pod::Object) -> &Pod {
 struct EncodingState {
     framerate: f64,
 
-    encoder: VulkanEncoder,
-    frame_cache: Vec<(DrmInfo, VulkanFrame)>,
+    encoder: VAAPIEncoder,
+    frame_cache: Vec<(DrmInfo, VaapiFrame)>,
 
     notifier: CaptureNotifier,
     preview_tx: FrameSender<gpui_kit::DMABuffer>,
@@ -387,7 +387,7 @@ impl<'a> ScreencastStream<'a> {
         let state = match state.as_mut() {
             Some(state) => state,
             None => {
-                let encoder = VulkanEncoder::new(EncoderParams {
+                let encoder = VAAPIEncoder::new(EncoderParams {
                     height,
                     width,
 

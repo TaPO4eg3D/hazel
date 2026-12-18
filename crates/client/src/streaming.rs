@@ -4,7 +4,7 @@ use std::{
     net::{SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -19,11 +19,12 @@ use capture::{
         capture::{AudioCapture, AudioCaptureController},
         noise::RNNoiseState,
         playback::{
-            AudioPlaybackController, AudioPlaybackPacketInput, AudioStreamingClientSharedState,
-            PlaybackOutputState, PlaybackPacketCommand,
+            AudioPlaybackController, AudioPlaybackPacketInput, PlaybackFromUIMessage,
+            PlaybackOutputState, PlaybackToUIMessage,
         },
     },
 };
+use tokio::sync::{broadcast, mpsc};
 
 #[cfg(target_os = "linux")]
 use capture::video::{
@@ -36,33 +37,39 @@ use capture::video::{
 use crossbeam::channel;
 
 use reed_solomon_simd::ReedSolomonEncoder;
-use ringbuf::traits::Consumer as _;
+use ringbuf::{rb::shared, traits::Consumer as _};
 use rpc::models::{markers::UserId, voice_channels::VideoSessionParams};
 use streaming_common::{
     BorrowedEncodedVideoFrameChunk, EncodedAudioPacket, Ping, StreamPacketHeader, UDPPacket,
     UDPPayloadType, to_udp_packet_bytes,
 };
 
-use crate::components::connection_state::{AtomicNoiseReductionAlgorithm, NoiseReductionAlgorithm};
+use crate::components::connection_state::NoiseReductionAlgorithm;
 
 type UDPAddr = Arc<Mutex<Option<(UserId, SocketAddr)>>>;
 
-/// Shared state beteween UI and Packet Sender
-struct AudioStreamingSharedState {
-    transmit_volume: AtomicF32,
-    volume_modifier: AtomicF32,
-
-    is_talking: AtomicBool,
-    noise_reduction: AtomicNoiseReductionAlgorithm,
+#[derive(Clone)]
+pub enum StreamingToUIMessage {
+    IsTalking(bool),
+    Latency(u32),
 }
 
-impl AudioStreamingSharedState {
+#[derive(Clone)]
+enum StreamingFromUIMessage {
+    VolumeModifier(f32),
+    TransmitVolume(f32),
+    NoiseReduction(NoiseReductionAlgorithm),
+}
+
+/// Shared state between Sender and Reciever
+struct StreamingSharedState {
+    last_ping: Mutex<Instant>,
+}
+
+impl StreamingSharedState {
     fn new() -> Self {
         Self {
-            is_talking: AtomicBool::new(false),
-            transmit_volume: AtomicF32::new(0.010),
-            volume_modifier: AtomicF32::new(1.0),
-            noise_reduction: AtomicNoiseReductionAlgorithm::new(NoiseReductionAlgorithm::RNNoise),
+            last_ping: Mutex::new(Instant::now()),
         }
     }
 }
@@ -86,27 +93,37 @@ impl ScreenStreamingData {
 struct AudioStreamingState {
     seq: u64,
 
-    transmitting: bool,
+    voice_active: bool,
+
     last_vad: Instant,
+    last_send: Instant,
 
     denoiser_state: DenoiserState,
     capture: AudioCapture,
 
-    shared: Arc<AudioStreamingSharedState>,
+    transmit_volume: f32,
+    volume_modifier: f32,
+
+    noise_algorithm: NoiseReductionAlgorithm,
 }
 
 impl AudioStreamingState {
-    fn new(shared: Arc<AudioStreamingSharedState>, capture: AudioCapture) -> Self {
+    fn new(capture: AudioCapture) -> Self {
         Self {
             seq: 0,
 
-            transmitting: false,
+            voice_active: false,
+
             last_vad: Instant::now(),
+            last_send: Instant::now(),
 
             capture,
 
-            shared,
+            transmit_volume: 0.010,
+            volume_modifier: 1.0,
+
             denoiser_state: DenoiserState::Disabled,
+            noise_algorithm: NoiseReductionAlgorithm::RNNoise,
         }
     }
 }
@@ -145,43 +162,31 @@ struct PacketSender {
     buf: BytesMut,
     notifier: CaptureNotifier,
 
+    shared: Arc<StreamingSharedState>,
+
     audio: AudioStreamingState,
     #[cfg(target_os = "linux")]
     screen: ScreenStreamingData,
 
-    /// Last time we've send a packet (of any kind)
+    /// Last time we've sent a packet (of any kind)
     last_send: Instant,
+
+    to_ui_tx: tokio::sync::broadcast::Sender<StreamingToUIMessage>,
+    from_ui_rx: tokio::sync::mpsc::Receiver<StreamingFromUIMessage>,
 
     addr: UDPAddr,
     socket: Arc<UdpSocket>,
 }
 
 impl PacketSender {
-    fn new(
-        addr: UDPAddr,
-        socket: Arc<UdpSocket>,
-        audio_state: AudioStreamingState,
-        #[cfg(target_os = "linux")] screen_state: ScreenStreamingData,
-        notifier: CaptureNotifier,
-    ) -> Self {
-        Self {
-            buf: BytesMut::new(),
-            last_send: Instant::now(),
-
-            notifier,
-
-            audio: audio_state,
-            #[cfg(target_os = "linux")]
-            screen: screen_state,
-
-            addr,
-            socket,
-        }
-    }
-
-    /// Send a special packet that marks the end of the speech section.
-    /// It prevents the growth of the jitter buffer on the recv side
+    /// Marker packets keep jitter buffer adjusted even
+    /// when the user does not say anything
     fn send_audio_marker(&mut self) {
+        let now = Instant::now();
+        if (now - self.audio.last_send) < Duration::from_millis(20) {
+            return;
+        }
+
         if let Some((user_id, addr)) = *self.addr.lock().unwrap() {
             self.buf.clear();
 
@@ -191,13 +196,15 @@ impl PacketSender {
             to_udp_packet_bytes(&mut self.buf, user_id.value, &packet);
 
             self.audio.seq += 1;
-            self.last_send = Instant::now();
+
+            self.last_send = now;
+            self.audio.last_send = now;
 
             _ = self.socket.send_to(&self.buf, addr);
         }
     }
 
-    /// Just a ping message to keep NAT mapping opened
+    /// Ping message to periodically measure latency
     fn send_ping(&mut self) {
         if let Some((user_id, addr)) = *self.addr.lock().unwrap() {
             self.buf.clear();
@@ -205,19 +212,22 @@ impl PacketSender {
             to_udp_packet_bytes(&mut self.buf, user_id.value, &Ping);
 
             self.last_send = Instant::now();
+            if let Ok(mut last_ping) = self.shared.last_ping.lock() {
+                *last_ping = Instant::now();
+            }
+
             _ = self.socket.send_to(&self.buf, addr);
         }
     }
 
     fn increase_volume(&self, input: &mut [f32]) {
-        let volume_modifier = self.audio.shared.volume_modifier.load(Ordering::Relaxed);
-        input.iter_mut().for_each(|s| *s *= volume_modifier);
+        input
+            .iter_mut()
+            .for_each(|s| *s *= self.audio.volume_modifier);
     }
 
     fn apply_denoiser(&mut self, input: &mut [f32]) -> usize {
-        let denoise = self.audio.shared.noise_reduction.load(Ordering::Relaxed);
-
-        match denoise {
+        match self.audio.noise_algorithm {
             NoiseReductionAlgorithm::Disabled => {
                 self.audio.denoiser_state = DenoiserState::Disabled;
             }
@@ -232,18 +242,24 @@ impl PacketSender {
     }
 
     fn is_voice_activity_detected(&self, input: &[f32]) -> bool {
-        let transmit_volume = self.audio.shared.transmit_volume.load(Ordering::Relaxed);
         let max_volume = *(input
             .iter()
             .max_by(|a, b| a.total_cmp(b))
             .expect("Input buffer should not be empty"));
 
-        max_volume >= transmit_volume
+        max_volume >= self.audio.transmit_volume
     }
 
     fn is_silence(&self) -> bool {
         // To not cut the sound off too sharply
         self.audio.last_vad.elapsed() > Duration::from_millis(400)
+    }
+
+    fn set_voice_active(&mut self, value: bool) {
+        if value != self.audio.voice_active {
+            self.audio.voice_active = value;
+            _ = self.to_ui_tx.send(StreamingToUIMessage::IsTalking(value));
+        }
     }
 
     fn process_audio_samples(&mut self) {
@@ -269,13 +285,11 @@ impl PacketSender {
             }
 
             if !self.is_silence() {
-                self.audio.transmitting = true;
+                self.set_voice_active(true);
                 self.audio.capture.encoder.encode(&input_buffer[..count]);
-            } else if self.audio.transmitting {
-                self.audio.transmitting = false;
+            } else if self.audio.voice_active {
+                self.set_voice_active(false);
                 self.audio.capture.encoder.reset();
-
-                self.send_audio_marker();
             }
         }
     }
@@ -371,14 +385,44 @@ impl PacketSender {
     }
 
     fn run(mut self) {
-        self.send_ping();
-
         loop {
-            let result = self.notifier.wait(Duration::from_millis(80));
+            let mut timer = Some(Duration::from_millis(20));
+            if self.addr.lock().unwrap().is_some() && !self.audio.voice_active {
+                let now = Instant::now();
+                let diff = now - self.audio.last_send;
+
+                timer = if diff >= Duration::from_millis(20) {
+                    None
+                } else {
+                    Some(Duration::from_millis(20) - diff)
+                };
+            }
+
+            let result = self.notifier.wait(timer);
+
+            while let Ok(msg) = self.from_ui_rx.try_recv() {
+                match msg {
+                    StreamingFromUIMessage::NoiseReduction(algorithm) => {
+                        self.audio.noise_algorithm = algorithm;
+                    }
+                    StreamingFromUIMessage::TransmitVolume(value) => {
+                        self.audio.transmit_volume = value;
+                    }
+                    StreamingFromUIMessage::VolumeModifier(value) => {
+                        self.audio.volume_modifier = value;
+                    }
+                }
+            }
 
             if let WaitResult::Ready(state) = result {
                 if state.is_audio_ready {
-                    self.process_audio_samples();
+                    let capture_enabled = self.audio.capture.is_enabled.load(Ordering::Relaxed);
+
+                    if capture_enabled {
+                        self.process_audio_samples();
+                    } else {
+                        self.set_voice_active(false);
+                    }
                 }
 
                 #[cfg(target_os = "linux")]
@@ -387,16 +431,9 @@ impl PacketSender {
                 }
             }
 
-            let is_enabled = self.audio.capture.is_enabled.load(Ordering::Relaxed);
-            if self.audio.transmitting && (matches!(result, WaitResult::Timeout) || !is_enabled) {
-                self.audio.transmitting = false;
-                self.audio.capture.encoder.reset();
-
-                self.send_audio_marker();
-            }
-
+            let now = Instant::now();
             while let Some(mut packet) = self.audio.capture.encoder.pop_packet() {
-                if self.audio.transmitting
+                if self.audio.voice_active
                     && let Some((user_id, addr)) = *self.addr.lock().unwrap()
                 {
                     self.buf.clear();
@@ -405,18 +442,20 @@ impl PacketSender {
                     to_udp_packet_bytes(&mut self.buf, user_id.value, &packet);
 
                     self.audio.seq += 1;
-                    self.last_send = Instant::now();
+
+                    self.last_send = now;
+                    self.audio.last_send = now;
 
                     _ = self.socket.send_to(&self.buf, addr);
                 }
             }
 
-            self.audio
-                .shared
-                .is_talking
-                .store(self.audio.transmitting, Ordering::Relaxed);
+            self.set_voice_active(self.audio.voice_active);
+            if !self.audio.voice_active {
+                self.send_audio_marker();
+            }
 
-            if self.last_send.elapsed() > Duration::from_secs(10) {
+            if self.last_send.elapsed() > Duration::from_secs(2) {
                 self.send_ping();
             }
         }
@@ -426,6 +465,7 @@ impl PacketSender {
 fn spawn_receiver(
     socket: Arc<UdpSocket>,
     #[cfg(target_os = "linux")] mut video_controller: VideoPlaybackController,
+    shared_state: Arc<StreamingSharedState>,
     mut audio_packet_input: AudioPlaybackPacketInput,
 ) {
     const BUF_SIZE: usize = 4096;
@@ -443,6 +483,13 @@ fn spawn_receiver(
                 let user_id = packet.user_id;
 
                 match packet.payload {
+                    UDPPayloadType::Pong(_) => {
+                        //                         if let Ok(mut ping_state) = shared_state.ping.lock() {
+                        //                             let now = Instant::now();
+                        //
+                        //                             ping_state.latency = (now - ping_state.last_ping).as_millis() as u32;
+                        //                         }
+                    }
                     UDPPayloadType::Audio(audio_bytes) => {
                         let mut audio_packet = EncodedAudioPacket::default();
 
@@ -476,13 +523,19 @@ pub struct StreamingState {
     #[cfg(target_os = "linux")]
     video_command_tx: channel::Sender<DecodingWorkerCommand>,
 
-    audio_packet_command_tx: channel::Sender<PlaybackPacketCommand>,
+    audio_packet_command_tx: tokio::sync::mpsc::Sender<PlaybackFromUIMessage>,
     audio_playback_output_state: PlaybackOutputState,
 
     /// Registry to query devices for audio I/O
     audio_device_registry: DeviceRegistry,
-    /// Shared state beteween UI and Packet Sender
-    audio_shared_state: Arc<AudioStreamingSharedState>,
+
+    /// Recieve message from playback thread ([`Self::subscribe_to_playback_updates`])
+    playback_to_ui_tx: tokio::sync::broadcast::Sender<PlaybackToUIMessage>,
+
+    /// Recieve message from networking threads ([`Self::subscribe_to_streaming_updates`])
+    streaming_to_ui_tx: tokio::sync::broadcast::Sender<StreamingToUIMessage>,
+    /// Send messages to networking threads
+    streaming_from_ui_tx: tokio::sync::mpsc::Sender<StreamingFromUIMessage>,
 }
 
 impl StreamingState {
@@ -496,14 +549,19 @@ impl StreamingState {
         let (audio_capture, mut audio_playback, audio_device_registry) =
             audio::init(capture_notifier.clone());
 
-        let audio_shared_state = Arc::new(AudioStreamingSharedState::new());
+        let shared_state = Arc::new(StreamingSharedState::new());
 
-        let audio_packet_input = audio_playback.packet_input.take().unwrap();
+        let mut audio_packet_input = audio_playback.packet_input.take().unwrap();
+        let playback_to_ui_tx = audio_packet_input.to_ui_tx.take().unwrap();
 
-        let audio_packet_tx = audio_packet_input.command_sender.clone();
+        let audio_packet_tx = audio_packet_input.from_ui_tx.clone();
         let audio_packet_output_state = audio_packet_input.output_state.clone();
 
         let audio_capture_controller = audio_capture.get_controller();
+
+        let (streaming_to_ui_tx, _) = tokio::sync::broadcast::channel::<StreamingToUIMessage>(16);
+        let (streaming_from_ui_tx, from_ui_rx) =
+            tokio::sync::mpsc::channel::<StreamingFromUIMessage>(16);
 
         #[cfg(target_os = "linux")]
         let active_screencast = Arc::new(Mutex::new(None));
@@ -518,20 +576,32 @@ impl StreamingState {
             .spawn({
                 let addr = stream_addr.clone();
                 let socket = socket.clone();
-                let shared = audio_shared_state.clone();
+                let shared_state = shared_state.clone();
+                let capture_notifier = capture_notifier.clone();
+                let to_ui_tx = streaming_to_ui_tx.clone();
+
                 #[cfg(target_os = "linux")]
                 let active_screencast = active_screencast.clone();
-                let capture_notifier = capture_notifier.clone();
 
                 move || {
-                    let sender = PacketSender::new(
+                    let sender = PacketSender {
+                        buf: BytesMut::new(),
+                        last_send: Instant::now(),
+
+                        notifier: capture_notifier,
+                        shared: shared_state,
+
+                        audio: AudioStreamingState::new(audio_capture),
+
+                        #[cfg(target_os = "linux")]
+                        screen: ScreenStreamingData::new(active_screencast),
+
+                        to_ui_tx,
+                        from_ui_rx,
+
                         addr,
                         socket,
-                        AudioStreamingState::new(shared, audio_capture),
-                        #[cfg(target_os = "linux")]
-                        ScreenStreamingData::new(active_screencast),
-                        capture_notifier,
-                    );
+                    };
 
                     sender.run();
                 }
@@ -542,11 +612,12 @@ impl StreamingState {
             .name("udp-receiver".into())
             .spawn({
                 let socket = socket.clone();
+                let shared_state = shared_state.clone();
 
                 move || {
                     cfg_select! {
-                        target_os = "linux" => spawn_receiver(socket, video_playback, audio_packet_input),
-                        _ => spawn_receiver(socket, audio_packet_input),
+                        target_os = "linux" => spawn_receiver(socket, video_playback, shared_state, audio_packet_input),
+                        _ => spawn_receiver(socket, shared_state, audio_packet_input),
                     }
                 }
             })
@@ -560,28 +631,36 @@ impl StreamingState {
             audio_playback: audio_playback.controller,
             audio_packet_command_tx: audio_packet_tx,
             audio_playback_output_state: audio_packet_output_state,
+            playback_to_ui_tx,
+            streaming_to_ui_tx,
+            streaming_from_ui_tx,
             #[cfg(target_os = "linux")]
             video_command_tx,
-            audio_shared_state,
             stream_addr,
             audio_device_registry,
         }
     }
 
-    pub fn is_talking(&self) -> bool {
-        self.audio_shared_state.is_talking.load(Ordering::Relaxed)
+    pub fn subscribe_to_playback_updates(&self) -> broadcast::Receiver<PlaybackToUIMessage> {
+        self.playback_to_ui_tx.subscribe()
     }
 
-    pub fn set_noise_reduction(&self, noise_reduction: NoiseReductionAlgorithm) {
-        self.audio_shared_state
-            .noise_reduction
-            .store(noise_reduction, Ordering::Relaxed);
+    pub fn subscribe_to_streaming_updates(&self) -> broadcast::Receiver<StreamingToUIMessage> {
+        self.streaming_to_ui_tx.subscribe()
     }
 
-    pub fn set_input_volume_modifier(&self, value: f32) {
-        self.audio_shared_state
-            .volume_modifier
-            .store(value, Ordering::Relaxed);
+    pub async fn set_noise_reduction(&self, noise_reduction: NoiseReductionAlgorithm) {
+        _ = self
+            .streaming_from_ui_tx
+            .send(StreamingFromUIMessage::NoiseReduction(noise_reduction))
+            .await;
+    }
+
+    pub async fn set_input_volume_modifier(&self, value: f32) {
+        _ = self
+            .streaming_from_ui_tx
+            .send(StreamingFromUIMessage::VolumeModifier(value))
+            .await;
     }
 
     pub fn set_output_volume_modifier(&self, value: f32) {
@@ -693,14 +772,24 @@ impl StreamingState {
             .send(DecodingWorkerCommand::RemoveClient(user_id));
     }
 
-    pub fn add_voice_member(&self, shared: Weak<AudioStreamingClientSharedState>) {
-        let shared = shared.upgrade().unwrap();
-
+    pub async fn register_voice_member(&self, user_id: UserId) {
         _ = self
             .audio_packet_command_tx
-            .send(PlaybackPacketCommand::AddClient((
-                shared.user_id,
-                Arc::downgrade(&shared),
-            )));
+            .send(PlaybackFromUIMessage::AddClient(user_id.value))
+            .await
+    }
+
+    pub async fn unregister_voice_member(&self, user_id: UserId) {
+        _ = self
+            .audio_packet_command_tx
+            .send(PlaybackFromUIMessage::AddClient(user_id.value))
+            .await
+    }
+
+    pub async fn set_member_volume(&self, user_id: UserId, value: f32) {
+        _ = self
+            .audio_packet_command_tx
+            .send(PlaybackFromUIMessage::ChangeVolume((user_id.value, value)))
+            .await
     }
 }

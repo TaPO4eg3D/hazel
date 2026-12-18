@@ -66,6 +66,8 @@ impl WorkspaceScreen {
             this._tasks
                 .push(cx.spawn(this.watch_streaming_state_updates()));
             this._tasks
+                .push(cx.spawn(this.watch_playback_state_updates()));
+            this._tasks
                 .push(cx.spawn(this.watch_connected_clients_updates()));
         });
 

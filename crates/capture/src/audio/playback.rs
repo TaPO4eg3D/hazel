@@ -1,19 +1,20 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, Weak,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread::panicking,
     time::Instant,
 };
 
 use atomic_float::AtomicF32;
-use crossbeam::channel;
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
     traits::{Consumer as _, Producer as _, Split as _},
 };
 use streaming_common::EncodedAudioPacket;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::audio::{
     AudioLoopCommand, DEFAULT_CHANNELS, DEFAULT_RATE, PlatformLoopController, decode::AudioDecoder,
@@ -27,8 +28,10 @@ struct JitterBuffer {
     packets_buffer: BTreeMap<u64, (Instant, EncodedAudioPacket)>,
     samples_buffer: heapless::Deque<f32, SAMPLES_BUFFER>,
 
+    closed_at_seq: Option<u64>,
     // SEQ of the next expected packet
     next_playout_seq: Option<u64>,
+
     target_delay_ms: f64,
 
     min_delay_ms: f64,
@@ -39,13 +42,8 @@ struct JitterBuffer {
     /// Smoothing factor for jitter estimation (0.0 - 1.0)
     alpha: f64,
 
-    // SEQ of a packet that marks the end of the
-    // speech chunk. If there's no packets after this
-    // SEQ, we don't need to treat it as jittering
-    ending_chunk: Option<u64>,
-
-    last_arrival: Option<Instant>,
     last_ts: Option<u64>,
+    last_arrival: Option<Instant>,
 
     // How many times had to generate PLC in a row
     misses: u32,
@@ -57,47 +55,38 @@ impl JitterBuffer {
             decoder: AudioDecoder::new(),
             packets_buffer: BTreeMap::new(),
             samples_buffer: heapless::Deque::new(),
+            closed_at_seq: None,
             next_playout_seq: None,
             target_delay_ms: 20.,
             // TODO: Make the min_delay lower and implement more
             // sofisticated packet loss analysis
-            min_delay_ms: 40.,
+            min_delay_ms: 20.,
             max_delay_ms: 200.,
             jitter_estimate_ms: 0.0,
             alpha: 0.05,
             last_arrival: None,
             last_ts: None,
             misses: 0,
-            ending_chunk: None,
         }
     }
 
     fn push_packet(&mut self, arrival_ts: Instant, packet: EncodedAudioPacket) {
-        // Packet arrived out of order, we already finished with
-        // this speech chunk
-        if let Some(seq) = self.ending_chunk
-            && self.next_playout_seq.is_none()
+        // Those are late packets
+        if let Some(seq) = self.closed_at_seq
+            && packet.seq <= seq
+        {
+            return;
+        }
+
+        // We already played this packet
+        if let Some(seq) = self.next_playout_seq
             && packet.seq < seq
         {
             return;
         }
 
-        // Special packet, means the end of the speech chunk
-        if packet.marker {
-            self.ending_chunk = Some(packet.seq);
-
-            return;
-        }
-
         self.update_jitter(arrival_ts, &packet);
         self.adapt_target_delay();
-
-        // Packet arrived out of order, we already played PLC
-        if let Some(next) = self.next_playout_seq
-            && packet.seq < next
-        {
-            return;
-        }
 
         const MAX_BUFFER_SIZE: usize = 20;
         if self.packets_buffer.len() >= MAX_BUFFER_SIZE
@@ -109,14 +98,13 @@ impl JitterBuffer {
         self.packets_buffer.insert(packet.seq, (arrival_ts, packet));
     }
 
-    fn close_speech_chunk(&mut self) {
-        self.last_ts = None;
-        self.last_arrival = None;
+    fn close_speech_chunk(&mut self, end_seq: u64) {
         self.misses = 0;
-
         self.next_playout_seq = None;
+        self.closed_at_seq = Some(end_seq);
 
         self.decoder.reset();
+        self.packets_buffer.retain(|&seq, _| seq > end_seq);
     }
 
     fn update_jitter(&mut self, arrival_ts: Instant, packet: &EncodedAudioPacket) {
@@ -150,13 +138,18 @@ impl JitterBuffer {
 
     fn decode(&mut self) -> bool {
         if self.next_playout_seq.is_none() {
-            if let Some((&pts, (arrival_ts, _))) = self.packets_buffer.iter().next() {
+            if let Some((&pts, (arrival_ts, _))) = self
+                .packets_buffer
+                .iter()
+                .find(|(_, (_, packet))| !packet.marker)
+            {
                 let buffered_ms = arrival_ts.elapsed().as_secs_f64() * 1000.0;
 
                 if buffered_ms < self.target_delay_ms {
                     return false;
                 }
 
+                self.packets_buffer.retain(|&seq, _| seq >= pts);
                 self.next_playout_seq = Some(pts);
             } else {
                 return false;
@@ -164,13 +157,12 @@ impl JitterBuffer {
         }
 
         let seq = self.next_playout_seq.unwrap();
-        if self.ending_chunk.is_some_and(|end_pts| end_pts == seq) {
-            self.close_speech_chunk();
-
-            return false;
-        }
-
         if let Some((_, packet)) = self.packets_buffer.remove(&seq) {
+            if packet.marker {
+                self.close_speech_chunk(seq);
+                return false;
+            }
+
             self.misses = 0;
             self.next_playout_seq = Some(seq.wrapping_add(1));
 
@@ -183,6 +175,11 @@ impl JitterBuffer {
 
             // We might have the next packet with FEC
             if let Some((_, packet)) = self.packets_buffer.get(&seq) {
+                if packet.marker {
+                    self.close_speech_chunk(seq);
+                    return false;
+                }
+
                 // We don't need to increment `next_playout_seq`
                 // this packet is used only for correction
                 self.decoder.decode_fec(packet);
@@ -190,11 +187,9 @@ impl JitterBuffer {
                 // No FEC, trying regular PLC
                 self.misses += 1;
 
-                // If have have too much misses, we probably missed the marker
-                // and we need to close the speech chunk
+                // If have have too much misses it's better to stop trying
                 if self.misses > 4 {
-                    self.close_speech_chunk();
-
+                    self.close_speech_chunk(seq.wrapping_sub(1));
                     return false;
                 }
 
@@ -239,46 +234,38 @@ pub struct AudioStreamingClientState {
 
     jitter_buffer: Box<JitterBuffer>,
 
-    shared: Weak<AudioStreamingClientSharedState>,
-    active: bool,
-}
-
-/// Shared state between UI and the audio thread
-pub struct AudioStreamingClientSharedState {
-    pub user_id: i32,
-    pub is_talking: AtomicBool,
-
-    pub volume: AtomicF32,
-}
-
-impl AudioStreamingClientSharedState {
-    pub fn new(user_id: i32) -> Self {
-        Self {
-            user_id,
-            is_talking: AtomicBool::new(false),
-            volume: AtomicF32::new(1.),
-        }
-    }
+    volume: f32,
+    is_talking: bool,
 }
 
 impl AudioStreamingClientState {
-    pub fn new(user_id: i32, shared: Weak<AudioStreamingClientSharedState>) -> Self {
+    pub fn new(user_id: i32) -> Self {
         Self {
             user_id,
-            shared,
             jitter_buffer: Box::new(JitterBuffer::new()),
-            active: true,
+
+            volume: 1.,
+            is_talking: false,
         }
     }
 }
 
-pub enum PlaybackPacketCommand {
-    AddClient((i32, Weak<AudioStreamingClientSharedState>)),
+#[derive(Clone, Copy)]
+pub enum PlaybackFromUIMessage {
+    AddClient(i32),
+    ChangeVolume((i32, f32)),
     RemoveClient(i32),
 }
 
+#[derive(Clone, Copy)]
+pub enum PlaybackToUIMessage {
+    IsTalking((i32, bool)),
+}
+
 pub struct AudioPlaybackPacketInput {
-    pub command_sender: channel::Sender<PlaybackPacketCommand>,
+    pub to_ui_tx: Option<broadcast::Sender<PlaybackToUIMessage>>,
+    pub from_ui_tx: mpsc::Sender<PlaybackFromUIMessage>,
+
     pub output_state: PlaybackOutputState,
 
     packet_buffer: HeapProd<(i32, Instant, EncodedAudioPacket)>,
@@ -293,7 +280,9 @@ impl AudioPlaybackPacketInput {
 pub(crate) struct PlaybackPacketOutput {
     active_clients: HashMap<i32, AudioStreamingClientState>,
 
-    rx: channel::Receiver<PlaybackPacketCommand>,
+    to_ui_tx: broadcast::Sender<PlaybackToUIMessage>,
+    from_ui_rx: mpsc::Receiver<PlaybackFromUIMessage>,
+
     packet_buffer: HeapCons<(i32, Instant, EncodedAudioPacket)>,
 
     output_state: PlaybackOutputState,
@@ -301,14 +290,20 @@ pub(crate) struct PlaybackPacketOutput {
 
 impl PlaybackPacketOutput {
     fn process_commands(&mut self) {
-        while let Ok(command) = self.rx.try_recv() {
-            match command {
-                PlaybackPacketCommand::AddClient((user_id, state)) => {
-                    let state = AudioStreamingClientState::new(user_id, state);
-
-                    self.active_clients.insert(user_id, state);
+        while let Ok(msg) = self.from_ui_rx.try_recv() {
+            match msg {
+                PlaybackFromUIMessage::AddClient(user_id) => {
+                    self.active_clients
+                        .insert(user_id, AudioStreamingClientState::new(user_id));
                 }
-                PlaybackPacketCommand::RemoveClient(user_id) => {
+                PlaybackFromUIMessage::ChangeVolume((user_id, value)) => {
+                    let Some(state) = self.active_clients.get_mut(&user_id) else {
+                        continue;
+                    };
+
+                    state.volume = value;
+                }
+                PlaybackFromUIMessage::RemoveClient(user_id) => {
                     self.active_clients.remove(&user_id);
                 }
             }
@@ -333,27 +328,21 @@ impl PlaybackPacketOutput {
         output.iter_mut().for_each(|s| *s = 0.);
 
         for client_state in self.active_clients.values_mut() {
-            let volume = if let Some(state) = client_state.shared.upgrade() {
-                state.volume.load(Ordering::Relaxed)
-            } else {
-                1.
-            };
-
             let played = client_state
                 .jitter_buffer
-                .pop_slice(output, |old, new| old + (new * volume));
+                .pop_slice(output, |old, new| old + (new * client_state.volume));
 
-            if let Some(shared) = client_state.shared.upgrade() {
-                shared.is_talking.store(played, Ordering::Relaxed);
-            } else {
-                client_state.active = false;
+            if played != client_state.is_talking {
+                client_state.is_talking = played;
+                _ = self.to_ui_tx.send(PlaybackToUIMessage::IsTalking((
+                    client_state.user_id,
+                    played,
+                )));
             }
         }
 
         let volume = self.output_state.volume.load(Ordering::Relaxed);
         output.iter_mut().for_each(|s| *s *= volume);
-
-        self.active_clients.retain(|_, state| state.active);
     }
 }
 
@@ -400,18 +389,22 @@ pub(crate) fn init_packet_processing() -> (AudioPlaybackPacketInput, PlaybackPac
     let ring = HeapRb::new(24);
     let (packet_prod, packet_cons) = ring.split();
 
-    let (tx, rx) = channel::bounded(14);
+    let (to_ui_tx, _) = broadcast::channel(16);
+    let (from_ui_tx, from_ui_rx) = mpsc::channel(16);
 
     let output_state = PlaybackOutputState::default();
 
     let packet_input = AudioPlaybackPacketInput {
-        command_sender: tx,
+        to_ui_tx: Some(to_ui_tx.clone()),
+        from_ui_tx,
+
         output_state: output_state.clone(),
         packet_buffer: packet_prod,
     };
 
     let packet_output = PlaybackPacketOutput {
-        rx,
+        to_ui_tx,
+        from_ui_rx,
 
         active_clients: HashMap::new(),
         packet_buffer: packet_cons,
