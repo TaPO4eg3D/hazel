@@ -6,8 +6,8 @@ use capture::audio::{AudioDevice, playback::PlaybackToUIMessage};
 use capture::video::frames::{FrameRecv, frame_channel};
 
 use gpui_kit::{
-    AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString, Subscription, Task,
-    WeakEntity, Window,
+    AnyWindowHandle, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString,
+    Subscription, Task, WeakEntity, Window,
     base::slider::{SliderEvent, SliderState, SliderValue},
     component::{WindowExt as _, notification::Notification},
 };
@@ -16,10 +16,10 @@ use gpui_kit::{
 use gpui_kit::DMABuffer;
 
 use rpc::{
-    client::ClientConnection,
+    client::{ClientConnection, ConnectionStatus},
     common::Empty,
     models::{
-        auth::{GetUserInfo, GetUserPayload},
+        auth::{GetUserInfo, GetUserPayload, Login, LoginPayload, SessionKey},
         common::RPCMethod as _,
         markers::{UserId, VoiceChannelId},
         users::{GetConnectedUsers, UserConnectionUpdate, UserConnectionUpdateMessage},
@@ -40,7 +40,6 @@ pub struct VoiceChannel {
     pub id: VoiceChannelId,
     pub name: SharedString,
 
-    pub is_active: bool,
     pub members: Vec<VoiceChannelMember>,
 }
 
@@ -48,6 +47,8 @@ pub struct VoiceChannel {
 pub struct VoiceChannelMember {
     pub id: UserId,
     pub name: SharedString,
+
+    pub lost_connection: bool,
 
     pub state: VoiceChannelUserState,
     pub is_talking: bool,
@@ -76,6 +77,7 @@ impl VoiceChannelMember {
             id,
             name,
             state,
+            lost_connection: false,
             is_talking: false,
             output_volume,
 
@@ -150,20 +152,30 @@ impl NoiseReductionAlgorithm {
 #[derive(Clone)]
 pub struct RpcConnectionInfo {
     pub server_address: String,
-    // pub port: String,
+    pub session_key: SessionKey,
+}
+
+#[derive(Clone)]
+pub struct ConnectedClient {
+    pub name: SharedString,
+    pub lost_connection: bool,
 }
 
 /// Connection per one dedicated server. Ideally we want to support
 /// multiple active connections to different servers
 pub struct ServerConnectionState {
     pub rpc: ClientConnection,
+    pub connection_status: ConnectionStatus,
+
     pub user_id: UserId,
     pub rpc_info: RpcConnectionInfo,
 
     pub streaming: Rc<StreamingState>,
 
+    pub active_voice_channel_id: Option<VoiceChannelId>,
     pub voice_channels: Vec<VoiceChannel>,
-    pub connected_clients: BTreeMap<i32, SharedString>,
+
+    pub connected_clients: BTreeMap<i32, ConnectedClient>,
 
     pub capture_volume: Entity<SliderState>,
     pub playback_volume: Entity<SliderState>,
@@ -190,21 +202,25 @@ pub struct ServerConnectionState {
     #[cfg(target_os = "linux")]
     pub watching_frame: Option<DMABuffer>,
 
+    pub _reconnection_task: Option<Task<()>>,
     pub _tasks: Vec<Task<()>>,
 }
 
 impl ServerConnectionState {
     pub fn new(
-        cx: &mut Context<Self>,
         user_id: UserId,
         rpc: ClientConnection,
         rpc_info: RpcConnectionInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
-        let state = Self {
+        let mut state = Self {
             user_id,
 
-            rpc,
-            rpc_info,
+            rpc: rpc.clone(),
+            rpc_info: rpc_info.clone(),
+
+            connection_status: ConnectionStatus::Connected,
 
             screencast_preview_task: None,
             watching_frame_task: None,
@@ -214,7 +230,9 @@ impl ServerConnectionState {
             #[cfg(target_os = "linux")]
             watching_frame: None,
 
+            active_voice_channel_id: None,
             voice_channels: vec![],
+
             connected_clients: BTreeMap::new(),
             server_latency: 0,
 
@@ -244,6 +262,7 @@ impl ServerConnectionState {
             streaming: Rc::new(StreamingState::new()),
             noise_reduction: NoiseReductionAlgorithm::RNNoise,
 
+            _reconnection_task: None,
             _tasks: vec![],
         };
 
@@ -275,7 +294,103 @@ impl ServerConnectionState {
         })
         .detach();
 
+        state._reconnection_task = Some(cx.spawn_in(window, async move |this, cx| {
+            this.update(cx, |this, cx| this.on_connect(cx)).ok();
+
+            let mut subscription = rpc.status_subscribe();
+            while let Some(status) = subscription.recv().await {
+                let window = cx.window_handle();
+
+                let push_notification =
+                    |msg: Notification, window: AnyWindowHandle, cx: &mut AsyncWindowContext| {
+                        window
+                            .update(cx, |_, window, cx| {
+                                window.push_notification(msg, cx);
+                            })
+                            .ok();
+                    };
+
+                match status {
+                    ConnectionStatus::Disconnected => push_notification(
+                        Notification::error("Lost connection to the server. Reconnecting.."),
+                        window,
+                        cx,
+                    ),
+                    ConnectionStatus::Connecting(n) => push_notification(
+                        Notification::info(format!("Reconnecting: tried {n} times")),
+                        window,
+                        cx,
+                    ),
+                    ConnectionStatus::Connected => {
+                        let result = Login::execute(
+                            &rpc,
+                            &LoginPayload {
+                                session_key: rpc_info.session_key.clone(),
+                            },
+                        )
+                        .await;
+
+                        if result.is_err() {
+                            push_notification(
+                                Notification::error("Failed to authenticate!"),
+                                window,
+                                cx,
+                            )
+
+                            // TODO: Log out
+                        }
+
+                        this.update(cx, |this, cx| {
+                            this.on_connect(cx);
+                        })
+                        .ok();
+
+                        push_notification(
+                            Notification::success("Connection is re-established"),
+                            window,
+                            cx,
+                        )
+                    }
+                }
+
+                this.update(cx, move |this, cx| {
+                    this.connection_status = status;
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+
         state
+    }
+
+    // Function called on the first connection and on the subsequent
+    // reconnections
+    fn on_connect(&mut self, cx: &mut Context<Self>) {
+        self._tasks.clear();
+
+        // TODO: In theory these two calls can also block the drop
+        // of the WorkspaceScreen.
+        //
+        // Every request to the server should register itself into a some kind
+        // of register that will be dropped along with the ServerConnectionState
+        cx.spawn(self.fetch_voice_channels()).detach();
+        cx.spawn(self.fetch_connected_clients()).detach();
+
+        self._tasks
+            .push(cx.spawn(self.watch_voice_channel_updates()));
+        self._tasks
+            .push(cx.spawn(self.watch_device_registry_updates()));
+        self._tasks
+            .push(cx.spawn(self.watch_streaming_state_updates()));
+        self._tasks
+            .push(cx.spawn(self.watch_playback_state_updates()));
+        self._tasks
+            .push(cx.spawn(self.watch_connected_clients_updates()));
+
+        if let Some(channel_id) = self.get_active_channel().map(|channel| channel.id) {
+            cx.spawn(self.connect_to_voice_channel(channel_id)).detach();
+        }
     }
 }
 
@@ -303,13 +418,16 @@ impl ServerConnectionState {
     }
 
     pub fn get_active_channel(&self) -> Option<&VoiceChannel> {
-        self.voice_channels.iter().find(|channel| channel.is_active)
+        self.active_voice_channel_id
+            .and_then(|id| self.voice_channels.iter().find(|channel| channel.id == id))
     }
 
     pub fn get_active_channel_mut(&mut self) -> Option<&mut VoiceChannel> {
-        self.voice_channels
-            .iter_mut()
-            .find(|channel| channel.is_active)
+        self.active_voice_channel_id.and_then(|id| {
+            self.voice_channels
+                .iter_mut()
+                .find(|channel| channel.id == id)
+        })
     }
 
     pub fn get_voice_channel(&self, id: VoiceChannelId) -> Option<&VoiceChannel> {
@@ -327,11 +445,9 @@ impl ServerConnectionState {
             return;
         }
 
-        cx.spawn(async move |this, cx| {
-            let Some(connection) = this.read_with(cx, |this, _cx| this.rpc.clone()).ok() else {
-                return;
-            };
+        let connection = self.rpc.clone();
 
+        cx.spawn(async move |this, cx| {
             let Some((is_sound_off, is_mic_off, is_streaming)) = this
                 .read_with(cx, |this, _cx| {
                     (
@@ -393,46 +509,33 @@ impl ServerConnectionState {
         self.sync_server_state(cx);
     }
 
-    pub fn join_voice_channel(
+    fn connect_to_voice_channel(
         &mut self,
-        id: &VoiceChannelId,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = *id;
+        id: VoiceChannelId,
+    ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        println!("Connect to voice channel");
 
-        if let Some(channel) = self.get_active_channel()
-            && channel.id == id
-        {
-            return;
-        }
+        let user_id = self.user_id;
+        let connection = self.rpc.clone();
+        let server_address = self.rpc_info.server_address.clone();
 
         let fetch_voice_channels = self.fetch_voice_channels();
-        cx.spawn(async move |this, cx| {
-            let Some((user_id, server_ip, connection)) = this
-                .read_with(cx, |this, _cx| {
-                    (
-                        this.user_id,
-                        this.rpc_info.server_address.clone(),
-                        this.rpc.clone(),
-                    )
-                })
-                .ok()
-            else {
-                return;
-            };
 
+        async move |this, cx| {
             let _response =
                 JoinVoiceChannel::execute(&connection, &JoinVoiceChannelPayload { channel_id: id })
                     .await;
 
             fetch_voice_channels(this.clone(), cx).await;
             this.update(cx, |this, cx| {
+                if this.get_voice_channel(id).is_none() {
+                    return;
+                }
+
                 let streaming = this.streaming.clone();
 
-                if let Some(channel) = this.get_voice_channel_mut(id) {
-                    channel.is_active = true;
-
+                this.active_voice_channel_id = Some(id);
+                if let Some(channel) = this.get_active_channel_mut() {
                     for member in channel.members.iter_mut() {
                         if member.id == user_id {
                             continue;
@@ -443,7 +546,7 @@ impl ServerConnectionState {
                 }
 
                 this.streaming
-                    .connect(user_id, format!("{server_ip}:9899").parse().unwrap());
+                    .connect(user_id, format!("{server_address}:9899").parse().unwrap());
 
                 let capture = this.streaming.get_capture_controller();
                 capture.set_enabled(this.is_capture_enabled);
@@ -455,19 +558,26 @@ impl ServerConnectionState {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }
+    }
+
+    pub fn join_voice_channel(&mut self, id: VoiceChannelId, cx: &mut Context<Self>) {
+        if let Some(channel) = self.get_active_channel()
+            && channel.id == id
+        {
+            return;
+        }
+
+        cx.spawn(self.connect_to_voice_channel(id)).detach();
     }
 
     pub fn leave_voice_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let user_id = self.user_id;
-        let Some(channel) = self.get_active_channel_mut() else {
-            return;
+        if let Some(channel) = self.get_active_channel_mut() {
+            channel.members.retain(|member| member.id != user_id);
         };
 
-        channel.is_active = false;
-        channel.members.retain(|member| member.id != user_id);
-
+        self.active_voice_channel_id = None;
         self.streaming.disconnect();
 
         let rpc = self.rpc.clone();
@@ -500,7 +610,6 @@ impl ServerConnectionState {
                     .map(|channel| VoiceChannel {
                         id: channel.id,
                         name: channel.name.into(),
-                        is_active: false,
                         members: channel
                             .members
                             .into_iter()
@@ -532,8 +641,13 @@ impl ServerConnectionState {
 
             this.update(cx, |this, cx| {
                 for user in users {
-                    this.connected_clients
-                        .insert(user.id.value, SharedString::new(user.username));
+                    this.connected_clients.insert(
+                        user.id.value,
+                        ConnectedClient {
+                            name: SharedString::new(user.username),
+                            lost_connection: user.lost_connection,
+                        },
+                    );
                 }
 
                 cx.notify();
@@ -553,12 +667,53 @@ impl ServerConnectionState {
             while let Some(event) = subscription.recv().await {
                 this.update(cx, move |this, cx| {
                     match event.message {
-                        UserConnectionUpdateMessage::UserConnected(user) => {
-                            this.connected_clients
-                                .insert(user.id.value, SharedString::new(user.username));
+                        UserConnectionUpdateMessage::Connected(user) => {
+                            this.connected_clients.insert(
+                                user.id.value,
+                                ConnectedClient {
+                                    name: SharedString::new(user.username),
+                                    lost_connection: false,
+                                },
+                            );
                         }
-                        UserConnectionUpdateMessage::UserDisconnected => {
+                        UserConnectionUpdateMessage::Disconnected => {
                             this.connected_clients.remove(&event.user_id.value);
+                        }
+                        UserConnectionUpdateMessage::LostConnection((
+                            user_id,
+                            voice_channel_id,
+                        )) => {
+                            if let Some(client) = this.connected_clients.get_mut(&user_id.value) {
+                                client.lost_connection = true;
+                            }
+
+                            if let Some(channel) =
+                                voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
+                                && let Some(user) = channel
+                                    .members
+                                    .iter_mut()
+                                    .find(|member| member.id == user_id)
+                            {
+                                user.lost_connection = true;
+                            }
+                        }
+                        UserConnectionUpdateMessage::RecoveredConnection((
+                            user_id,
+                            voice_channel_id,
+                        )) => {
+                            if let Some(client) = this.connected_clients.get_mut(&user_id.value) {
+                                client.lost_connection = false;
+                            }
+
+                            if let Some(channel) =
+                                voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
+                                && let Some(user) = channel
+                                    .members
+                                    .iter_mut()
+                                    .find(|member| member.id == user_id)
+                            {
+                                user.lost_connection = false;
+                            }
                         }
                     }
 
@@ -569,7 +724,7 @@ impl ServerConnectionState {
         }
     }
 
-    pub fn watch_voice_channel_updates(
+    fn watch_voice_channel_updates(
         &self,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
         let connection = self.rpc.clone();
@@ -585,24 +740,7 @@ impl ServerConnectionState {
                     .unwrap();
 
                 let Some(channel) = channel else {
-                    // If there's no such channel, fetch updates
-                    // and skip processing
-                    let active_channel = this
-                        .read_with(cx, |this, _cx| this.get_active_channel().cloned())
-                        .unwrap();
-
                     fetch_voice_channels(this.clone(), cx).await;
-
-                    if let Some(channel) = active_channel {
-                        this.update(cx, move |this, cx| {
-                            if let Some(channel) = this.get_voice_channel_mut(channel.id) {
-                                channel.is_active = true;
-
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                    }
 
                     continue;
                 };
@@ -611,7 +749,6 @@ impl ServerConnectionState {
                     VoiceChannelUpdateMessage::UserConnected(user_id) => {
                         // If user is already present, skip processing
                         let is_present = channel.members.iter().any(|user| user.id == user_id);
-
                         if is_present {
                             continue;
                         }
@@ -626,6 +763,8 @@ impl ServerConnectionState {
 
                         this.update(cx, |this, cx| {
                             let streaming = this.streaming.clone();
+                            let active_channel_id = this.active_voice_channel_id;
+
                             let Some(channel) = this.get_voice_channel_mut(channel_id) else {
                                 return;
                             };
@@ -637,7 +776,7 @@ impl ServerConnectionState {
                                 cx,
                             );
 
-                            if channel.is_active {
+                            if active_channel_id == Some(channel_id) {
                                 member.register(&streaming, cx);
                             }
 
@@ -680,7 +819,7 @@ impl ServerConnectionState {
         }
     }
 
-    pub fn watch_device_registry_updates(
+    fn watch_device_registry_updates(
         &self,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
         async move |this, cx| {
@@ -706,13 +845,14 @@ impl ServerConnectionState {
         }
     }
 
-    pub fn watch_playback_state_updates(
+    fn watch_playback_state_updates(
         &self,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
         let streaming = self.streaming.clone();
 
         async move |this, cx| {
-            while let Ok(msg) = streaming.subscribe_to_playback_updates().recv().await {
+            let mut subscription = streaming.subscribe_to_playback_updates();
+            while let Ok(msg) = subscription.recv().await {
                 this.update(cx, |this, cx| match msg {
                     PlaybackToUIMessage::IsTalking((user_id, is_talking)) => {
                         let Some(member) = this.get_active_channel_mut().and_then(|channel| {
@@ -733,14 +873,15 @@ impl ServerConnectionState {
         }
     }
 
-    pub fn watch_streaming_state_updates(
+    fn watch_streaming_state_updates(
         &self,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
         let self_id = self.user_id;
         let streaming = self.streaming.clone();
 
         async move |this, cx| {
-            while let Ok(msg) = streaming.subscribe_to_streaming_updates().recv().await {
+            let mut subscription = streaming.subscribe_to_streaming_updates();
+            while let Ok(msg) = subscription.recv().await {
                 this.update(cx, |this, cx| match msg {
                     StreamingToUIMessage::IsTalking(is_talking) => {
                         let Some(member) = this.get_active_channel_mut().and_then(|channel| {

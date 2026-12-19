@@ -132,6 +132,7 @@ pub enum GetCurrentUserError {
 pub struct UserInfo {
     pub id: UserId,
     pub username: String,
+    pub lost_connection: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

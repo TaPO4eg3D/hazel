@@ -13,6 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     px, rgb,
 };
+use rpc::models::markers::VoiceChannelId;
 
 use crate::{
     assets::IconName,
@@ -232,6 +233,7 @@ impl RenderOnce for VoiceMemberComponent {
 impl VoiceChannelsComponent {
     fn render_channels(
         &self,
+        active_channel_id: Option<VoiceChannelId>,
         channels: Vec<VoiceChannel>,
         window: &mut Window,
         cx: &mut App,
@@ -241,7 +243,7 @@ impl VoiceChannelsComponent {
 
         channels.into_iter().map(move |channel| {
             let channel_id = channel.id;
-            let is_active = channel.is_active;
+            let is_active = Some(channel_id) == active_channel_id;
 
             let members = channel
                 .members
@@ -289,8 +291,8 @@ impl VoiceChannelsComponent {
                         )
                         .on_click(window.listener_for(
                             &self.connection_state,
-                            move |state, _, window, cx| {
-                                state.join_voice_channel(&channel_id, window, cx);
+                            move |state, _, _window, cx| {
+                                state.join_voice_channel(channel_id, cx);
                             },
                         )),
                 )
@@ -301,14 +303,19 @@ impl VoiceChannelsComponent {
 
 impl RenderOnce for VoiceChannelsComponent {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let channels = self.connection_state.read(cx).voice_channels.clone();
+        let (active_channel_id, channels) = {
+            let state = self.connection_state.read(cx);
+
+            (state.active_voice_channel_id, state.voice_channels.clone())
+        };
 
         CollapsableCard::new("voice-channels", self.card_state.clone())
             .title("Voice channels")
-            .content(
-                div()
-                    .v_flex()
-                    .children(self.render_channels(channels, window, cx)),
-            )
+            .content(div().v_flex().children(self.render_channels(
+                active_channel_id,
+                channels,
+                window,
+                cx,
+            )))
     }
 }

@@ -26,6 +26,8 @@ pub async fn start_server(config: Config) {
             user: None,
             active_voice_channel: None,
             active_stream: None,
+            lost_connection: None,
+            disconnected: false,
             writer,
         })))
     });
@@ -36,17 +38,29 @@ pub async fn start_server(config: Config) {
 
     let tcp_addr = config.tcp_addr.clone();
     tokio::spawn(async move {
-        serve(&tcp_addr, router, |state, conn_state| {
-            // This function runs *after* the user is disconnected
+        serve(
+            &tcp_addr,
+            router,
+            |app_state, connection_state, disconnect_info| {
+                // This function runs when TCP connection is closed
+                println!("Connection closed: {disconnect_info:?}");
 
-            Box::pin(async move {
-                let conn_state = conn_state.read::<()>().ok().map(|value| value.clone());
+                Box::pin(async move {
+                    let conn_state = connection_state
+                        .read::<()>()
+                        .ok()
+                        .map(|value| value.clone());
 
-                if let Some(conn_state) = conn_state {
-                    conn_state.disconnect(&state.clone()).await;
-                }
-            })
-        })
+                    if let Some(conn_state) = conn_state {
+                        if conn_state.disconnected {
+                            conn_state.disconnect(&app_state.clone()).await;
+                        } else {
+                            conn_state.lost_connection(&app_state.clone()).await
+                        }
+                    }
+                })
+            },
+        )
         .await;
     });
 

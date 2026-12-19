@@ -3,7 +3,7 @@ use rpc::{
         auth::UserInfo,
         common::{APIResult, RPCMethod as _},
         markers::UserId,
-        users::GetConnectedUsers,
+        users::{Disconnect, GetConnectedUsers},
     },
     register_endpoints,
 };
@@ -35,14 +35,37 @@ impl RPCHandle for GetConnectedUsers {
 
         Ok(users
             .into_iter()
-            .map(|user| UserInfo {
-                id: UserId::new(user.id),
-                username: user.username,
+            .filter_map(|user| {
+                let connected_client = app_state
+                    .connected_clients
+                    .iter()
+                    .find(|client| client.key().value == user.id)?;
+
+                let connection_state = connected_client.0.read().unwrap();
+
+                Some(UserInfo {
+                    id: UserId::new(user.id),
+                    username: user.username,
+                    lost_connection: connection_state.lost_connection.is_some(),
+                })
             })
             .collect())
     }
 }
 
+impl RPCHandle for Disconnect {
+    async fn handle(
+        _app_state: AppState,
+        connection_state: ConnectionState,
+        _req: (),
+    ) -> APIResult<(), Self::ResponseError> {
+        let mut state = connection_state.write()?;
+        state.disconnected = true;
+
+        Ok(())
+    }
+}
+
 pub fn register(router: AppRouter) -> AppRouter {
-    register_endpoints!(router, GetConnectedUsers)
+    register_endpoints!(router, GetConnectedUsers, Disconnect)
 }

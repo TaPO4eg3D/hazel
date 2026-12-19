@@ -3,6 +3,7 @@ use std::{
     future::Future,
     net::SocketAddr,
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    time::Instant,
 };
 
 use chrono::Utc;
@@ -167,6 +168,17 @@ impl AppState {
 #[derive(Debug, Clone)]
 pub struct ConnectionStateInner {
     pub user: Option<User>,
+
+    /// User is willingly disconnected.
+    /// We should properly clear everything once the TCP
+    /// connection is closed.
+    pub disconnected: bool,
+
+    /// We did not recieve a disconnect request but
+    /// the TCP connection is closed.
+    /// We should wait a bit till the user is reconnected
+    pub lost_connection: Option<Instant>,
+
     pub active_voice_channel: Option<VoiceChannelId>,
     pub active_stream: Option<SocketAddr>,
 
@@ -205,7 +217,30 @@ impl ConnectionStateInner {
 
             UserConnectionUpdate {
                 user_id,
-                message: UserConnectionUpdateMessage::UserDisconnected,
+                message: UserConnectionUpdateMessage::Disconnected,
+            }
+            .notify(&writer)
+            .await;
+        }
+    }
+
+    pub async fn lost_connection(&self, state: &AppState) {
+        let user_id = self.get_user_id();
+        let Some(user_id) = user_id else {
+            return;
+        };
+
+        let channel_id = self.active_voice_channel;
+        let writers = state
+            .connected_clients
+            .iter()
+            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
+            .collect::<Vec<_>>();
+
+        for writer in writers {
+            UserConnectionUpdate {
+                user_id,
+                message: UserConnectionUpdateMessage::LostConnection((user_id, channel_id)),
             }
             .notify(&writer)
             .await;

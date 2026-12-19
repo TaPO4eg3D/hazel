@@ -16,6 +16,7 @@ use tokio::{
     sync::{
         mpsc::{self, Receiver as MPSCReceiver, Sender as MPSCSender},
         oneshot::{self, Sender as OneshotSender},
+        watch::{self, Receiver as WatchReceiver, Sender as WatchSender},
     },
     task::JoinSet,
     time,
@@ -145,19 +146,34 @@ impl ClientConnectionInner {
             let _reader = reader.as_mut().unwrap();
 
             if buf.is_empty() {
-                let bytes_read = _reader.read_buf(&mut buf).await.unwrap();
+                tokio::select! {
+                    bytes_read = _reader.read_buf(&mut buf) => {
+                        // Connection is closed...
+                        if bytes_read.unwrap() == 0 {
+                            // Notify the parent task
+                            if conn_sender.send(()).await.is_err() {
+                                todo!();
+                            }
 
-                // Connection is closed...
-                if bytes_read == 0 {
-                    // Notify parent tasks
-                    if conn_sender.send(()).await.is_err() {
-                        todo!();
+                            // ...so we're waiting for a new reader
+                            reader = None;
+
+                            buf.clear();
+                            self.req_map.clear();
+                            self.subs_map.clear();
+
+                            continue;
+                        }
                     }
+                    new_reader = reader_recv.recv() => {
+                        reader = Some(new_reader.expect("todo"));
 
-                    // ...so we're waiting for a new reader
-                    reader = None;
+                        buf.clear();
+                        self.req_map.clear();
+                        self.subs_map.clear();
 
-                    continue;
+                        continue;
+                    }
                 }
             }
 
@@ -198,31 +214,37 @@ impl ClientConnectionInner {
         mut outcome_recv: MPSCReceiver<TCPTraffic>,
         mut writer_recv: MPSCReceiver<OwnedWriteHalf>,
     ) {
-        let mut writer = None;
+        let mut writer: Option<OwnedWriteHalf> = None;
 
         loop {
             if writer.is_none() {
                 match writer_recv.recv().await {
                     Some(value) => writer = Some(value),
-                    None => return,
+                    None => todo!(),
                 }
             }
 
-            // Safety: safe due the condition above
+            // Safety: safe due to the check above
             let _writer = writer.as_mut().unwrap();
 
-            let (_, bytes) = match outcome_recv.recv().await {
-                Some(value) => value,
-                None => return,
-            };
+            tokio::select! {
+                result = outcome_recv.recv() => {
+                    let (_, bytes) = result.expect("todo");
 
-            // TODO: Implement cancellation on timeout?
-            if _writer.write_all(&bytes).await.is_err() {
-                if conn_sender.send(()).await.is_err() {
-                    return;
+                    if let Some(_writer) = writer.as_mut() {
+                        // TODO: Implement cancellation on timeout?
+                        if _writer.write_all(&bytes).await.is_err() {
+                            if conn_sender.send(()).await.is_err() {
+                                todo!();
+                            }
+
+                            writer = None;
+                        }
+                    }
                 }
-
-                writer = None;
+                new_writer = writer_recv.recv() => {
+                    writer = Some(new_writer.expect("todo"));
+                }
             }
         }
     }
@@ -241,7 +263,6 @@ impl ClientConnectionInner {
                 subscriptions.push(sub);
             }
         }
-
         let mut state = self.state.lock().expect("should not be poisoned");
         state.status_subscribers = subscriptions;
     }
@@ -258,11 +279,11 @@ impl ClientConnection {
         let (outcome_sender, outcome_recv) = mpsc::channel::<TCPTraffic>(16);
 
         // Channel to report when the connection is closed
-        let (conn_sender, mut conn_recv) = mpsc::channel::<()>(16);
+        let (conn_sender, mut conn_recv) = mpsc::channel::<()>(2);
 
         // Channels to supply a new reader/writer in a case if the connection is closed
-        let (reader_sender, reader_recv) = mpsc::channel::<OwnedReadHalf>(16);
-        let (writer_sender, writer_recv) = mpsc::channel::<OwnedWriteHalf>(16);
+        let (reader_sender, reader_recv) = mpsc::channel::<OwnedReadHalf>(1);
+        let (writer_sender, writer_recv) = mpsc::channel::<OwnedWriteHalf>(1);
 
         let connection_inner: Arc<ClientConnectionInner> = Arc::new(ClientConnectionInner {
             state: Mutex::new(ConnectionSharedState {
@@ -325,10 +346,6 @@ impl ClientConnection {
                         }
                     };
 
-                    connection_inner
-                        .change_status(|_| ConnectionStatus::Connected)
-                        .await;
-
                     // Split the stream on reader and writer
                     let (reader, writer) = stream.into_split();
                     reader_sender
@@ -340,6 +357,10 @@ impl ClientConnection {
                         .send(writer)
                         .await
                         .expect("Writer task shoud not die");
+
+                    connection_inner
+                        .change_status(|_| ConnectionStatus::Connected)
+                        .await;
 
                     // When we receive a message, it means the connection is closed
                     conn_recv

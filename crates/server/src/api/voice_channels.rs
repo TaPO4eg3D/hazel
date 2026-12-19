@@ -202,6 +202,8 @@ impl RPCHandle for JoinVoiceChannel {
         connection_state: ConnectionState,
         JoinVoiceChannelPayload { channel_id }: JoinVoiceChannelPayload,
     ) -> APIResult<(), JoinVoiceChannelError> {
+        println!("Join Voice Channel");
+
         let exists = VoiceChannel::find_by_id(channel_id.value)
             .exists(&app_state.db)
             .await

@@ -98,13 +98,14 @@ impl MainWindow {
                             this.update_in(cx, |this, window, cx| {
                                 let workspace_screen = cx.new(|cx| {
                                     WorkspaceScreen::new(
-                                        window,
-                                        cx,
                                         UserId::new(session_key.body.user_id),
                                         connection,
                                         RpcConnectionInfo {
+                                            session_key,
                                             server_address: info.server_address.clone(),
                                         },
+                                        window,
+                                        cx,
                                     )
                                 });
 
@@ -216,13 +217,14 @@ impl MainWindow {
                         this.update_in(cx, |this, window, cx| {
                             let workspace_screen = cx.new(|cx| {
                                 WorkspaceScreen::new(
-                                    window,
-                                    cx,
                                     UserId::new(session_key.body.user_id),
                                     connection,
                                     RpcConnectionInfo {
+                                        session_key,
                                         server_address: info.server_address.clone(),
                                     },
+                                    window,
+                                    cx,
                                 )
                             });
 

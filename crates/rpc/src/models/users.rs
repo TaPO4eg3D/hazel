@@ -1,7 +1,10 @@
 use rpc_macros::{RPCNotification, rpc_method};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{auth::UserInfo, markers::UserId};
+use crate::models::{
+    auth::UserInfo,
+    markers::{UserId, VoiceChannelId},
+};
 
 #[rpc_method]
 pub struct GetConnectedUsers {
@@ -10,10 +13,19 @@ pub struct GetConnectedUsers {
     error: (),
 }
 
+#[rpc_method]
+pub struct Disconnect {
+    request: (),
+    response: (),
+    error: (),
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub enum UserConnectionUpdateMessage {
-    UserConnected(UserInfo),
-    UserDisconnected,
+    Connected(UserInfo),
+    LostConnection((UserId, Option<VoiceChannelId>)),
+    RecoveredConnection((UserId, Option<VoiceChannelId>)),
+    Disconnected,
 }
 
 #[derive(Serialize, Deserialize, Debug, RPCNotification)]

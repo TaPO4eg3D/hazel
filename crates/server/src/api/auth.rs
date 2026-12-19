@@ -115,9 +115,10 @@ impl NoAuthRPCHandle for Login {
         for writer in writers {
             UserConnectionUpdate {
                 user_id,
-                message: UserConnectionUpdateMessage::UserConnected(UserInfo {
+                message: UserConnectionUpdateMessage::Connected(UserInfo {
                     id: user_id,
                     username: username.clone(),
+                    lost_connection: false,
                 }),
             }
             .notify(&writer)
@@ -146,6 +147,7 @@ impl RPCHandle for GetUserInfo {
         Ok(user.map(|user| UserInfo {
             id: user.tagged_id(),
             username: user.username,
+            lost_connection: false,
         }))
     }
 }

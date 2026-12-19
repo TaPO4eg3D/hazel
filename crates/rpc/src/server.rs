@@ -1,4 +1,4 @@
-use std::{collections::HashMap, pin::Pin, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, pin::Pin, sync::Arc};
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -9,13 +9,12 @@ use tokio::{
     sync::mpsc,
 };
 
-use anyhow::Result as AResult;
 use bytes::BytesMut;
 
 use rmp_serde::Serializer;
 use uuid::Uuid;
 
-use crate::common::{parse_rpc_method, parse_uuid, process_payload};
+use crate::common::{RpcError, parse_rpc_method, parse_uuid, process_payload};
 
 pub type DynHandler<C> = Box<
     dyn for<'a> Fn(
@@ -25,7 +24,7 @@ pub type DynHandler<C> = Box<
             C,
             RpcWriter,
             usize,
-        ) -> Pin<Box<dyn Future<Output = AResult<usize>> + Send + 'a>>
+        ) -> Pin<Box<dyn Future<Output = Result<usize, RpcError>> + Send + 'a>>
         + Send
         + Sync,
 >;
@@ -151,7 +150,7 @@ where
 async fn process_connection<AppState, ConnState>(
     router: Arc<RpcRouter<AppState, ConnState>>,
     stream: TcpStream,
-) -> AResult<ConnState>
+) -> Result<ConnState, (ConnState, RpcError)>
 where
     AppState: Clone + Send + Sync + 'static,
     ConnState: Clone + Send + Sync + 'static,
@@ -180,23 +179,32 @@ where
             }
         }
 
-        let (method, bytes_read) = parse_rpc_method(&mut buf, &mut reader).await?;
-        let (uuid, bytes_read) = parse_uuid(&mut buf, &mut reader, bytes_read + 1).await?;
+        let (method, bytes_read) = parse_rpc_method(&mut buf, &mut reader)
+            .await
+            .map_err(|err| (conn_state.clone(), err))?;
 
-        let f = router.routing_table.get(&method).unwrap(); // TODO: Do not fail and report incorrect endpoint name
+        let (uuid, bytes_read) = parse_uuid(&mut buf, &mut reader, bytes_read + 1)
+            .await
+            .map_err(|err| (conn_state.clone(), err))?;
 
-        let conn_state = conn_state.clone();
+        let Some(route_handler) = router.routing_table.get(&method) else {
+            println!("Invalid endpoint name");
+            buf.clear();
+
+            continue;
+        };
+
         let rpc_writer = rpc_writer.clone();
-
-        let bytes_read = (f)(
+        let bytes_read = (route_handler)(
             uuid,
             &mut buf,
             &mut reader,
-            conn_state,
+            conn_state.clone(),
             rpc_writer,
             bytes_read,
         )
-        .await?;
+        .await
+        .map_err(|err| (conn_state.clone(), err))?;
 
         if buf.len() > bytes_read {
             buf = buf.split_off(bytes_read);
@@ -209,7 +217,11 @@ where
 pub async fn serve<AppState, ConnState>(
     addr: &str,
     router: RpcRouter<AppState, ConnState>,
-    on_disconnect: impl Fn(AppState, ConnState) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>>
+    on_disconnect: impl Fn(
+        AppState,
+        ConnState,
+        DisconnectInfo,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>>
     + Send
     + Sync
     + 'static,
@@ -235,11 +247,22 @@ pub async fn serve<AppState, ConnState>(
                 let on_disconnect = on_disconnect.clone();
 
                 tokio::spawn(async move {
-                    let state = router.state.clone();
-                    let conn_state = process_connection(router, stream).await.unwrap();
+                    let app_state = router.state.clone();
+                    let (connection_state, disconnect_info) =
+                        match process_connection(router, stream).await {
+                            Ok(connection_state) => {
+                                (connection_state, DisconnectInfo { addr, err: None })
+                            }
+                            Err((connection_state, err)) => (
+                                connection_state,
+                                DisconnectInfo {
+                                    addr,
+                                    err: Some(err),
+                                },
+                            ),
+                        };
 
-                    println!("Connection terminated: {addr}");
-                    on_disconnect(state, conn_state).await;
+                    on_disconnect(app_state, connection_state, disconnect_info).await
                 });
             }
             Err(_) => {
@@ -247,4 +270,10 @@ pub async fn serve<AppState, ConnState>(
             }
         }
     }
+}
+
+#[derive(Debug)]
+pub struct DisconnectInfo {
+    pub addr: SocketAddr,
+    pub err: Option<RpcError>,
 }

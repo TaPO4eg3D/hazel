@@ -48,7 +48,7 @@ impl RenderOnce for RightSidebar {
         let connected_users = {
             let state = self.state.read(cx);
 
-            state.connected_clients.values().map(|username| {
+            state.connected_clients.values().map(|client| {
                 div()
                     .flex()
                     .items_center()
@@ -58,7 +58,7 @@ impl RenderOnce for RightSidebar {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Label::new(username.clone()).mt(px(0.5))),
+                            .child(Label::new(client.name.clone()).mt(px(0.5))),
                     )
             })
         };

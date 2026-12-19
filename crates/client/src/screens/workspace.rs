@@ -37,39 +37,18 @@ impl EventEmitter<()> for WorkspaceScreen {}
 
 impl WorkspaceScreen {
     pub fn new(
-        window: &mut Window,
-        cx: &mut Context<Self>,
         user_id: UserId,
         connection: ClientConnection,
         connection_info: RpcConnectionInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
         let chat = cx.new(|cx| ChatState::new(window, cx));
-        let connection_state =
-            cx.new(|cx| ServerConnectionState::new(cx, user_id, connection, connection_info));
+        let connection_state = cx
+            .new(|cx| ServerConnectionState::new(user_id, connection, connection_info, window, cx));
 
         let text_card = cx.new(|_| CollapsableCardState::new(true));
         let voice_card = cx.new(|_| CollapsableCardState::new(false));
-
-        connection_state.update(cx, |this, cx| {
-            // TODO: In theory these two calls can also block the drop
-            // of the WorkspaceScreen.
-            //
-            // Every request to the server should register itself into a some kind
-            // of register that will be dropped along with the ServerConnectionState
-            cx.spawn(this.fetch_voice_channels()).detach();
-            cx.spawn(this.fetch_connected_clients()).detach();
-
-            this._tasks
-                .push(cx.spawn(this.watch_voice_channel_updates()));
-            this._tasks
-                .push(cx.spawn(this.watch_device_registry_updates()));
-            this._tasks
-                .push(cx.spawn(this.watch_streaming_state_updates()));
-            this._tasks
-                .push(cx.spawn(this.watch_playback_state_updates()));
-            this._tasks
-                .push(cx.spawn(this.watch_connected_clients_updates()));
-        });
 
         Self {
             chat,
