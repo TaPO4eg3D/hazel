@@ -4,7 +4,11 @@ use rpc::models::markers::{Id, User};
 use tokio::net::UdpSocket;
 
 use crate::state::AppState;
-use streaming_common::{UDPPacket, UDPPayloadType};
+use streaming_common::{
+    Pong, UDPPacket,
+    UDPPayloadType::{self},
+    to_udp_packet_bytes,
+};
 
 // TODO: Somehow implement authorized socket communication.
 // Currenlty it is possible to do quite nasty stuff
@@ -31,14 +35,20 @@ pub async fn open_udp_socket(app_state: AppState, udp_addr: &str) -> AResult<()>
         let current_user_id = Id::<User>::new(packet.user_id);
 
         // No need to process, the client wants to maintain UDP connection
+        // and measure the latency
         if matches!(packet.payload, UDPPayloadType::Ping(_)) {
-            let Some(state) = app_state.connected_clients.get(&current_user_id) else {
+            let Some(user) = app_state.connected_clients.get(&current_user_id) else {
                 continue;
             };
 
-            if let Ok(mut state) = state.write::<()>() {
+            if let Ok(mut state) = user.write::<()>() {
                 state.active_stream = Some(addr);
             }
+
+            let mut buf = BytesMut::with_capacity(1024);
+            to_udp_packet_bytes(&mut buf, current_user_id.value, &Pong);
+
+            _ = socket.send_to(&buf, addr).await;
 
             continue;
         }

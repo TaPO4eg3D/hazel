@@ -174,6 +174,8 @@ pub struct ServerConnectionState {
     pub input_devices: Vec<AudioDevice>,
     pub output_devices: Vec<AudioDevice>,
 
+    pub server_latency: u32,
+
     noise_reduction: NoiseReductionAlgorithm,
 
     screencast_preview_task: Option<Task<()>>,
@@ -214,6 +216,7 @@ impl ServerConnectionState {
 
             voice_channels: vec![],
             connected_clients: BTreeMap::new(),
+            server_latency: 0,
 
             capture_volume: cx.new(|_| {
                 SliderState::new()
@@ -753,7 +756,8 @@ impl ServerConnectionState {
                         cx.notify();
                     }
                     StreamingToUIMessage::Latency(value) => {
-                        // TODO
+                        this.server_latency = value;
+                        cx.notify();
                     }
                 })
                 .ok();

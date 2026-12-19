@@ -39,11 +39,15 @@ impl ControlPanel {
 
 impl RenderOnce for ControlPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let active_channel_name = {
-            self.connection_state
-                .read(cx)
-                .get_active_channel()
-                .map(|channel| channel.name.clone())
+        let (latency, active_channel_name) = {
+            let state = self.connection_state.read(cx);
+
+            (
+                state.server_latency,
+                state
+                    .get_active_channel()
+                    .map(|channel| channel.name.clone()),
+            )
         };
         let is_connected = active_channel_name.is_some();
 
@@ -74,10 +78,20 @@ impl RenderOnce for ControlPanel {
                             })
                             .when_some(active_channel_name, |this, name| {
                                 this.child(
-                                    Label::new("VOICE CONNECTED")
-                                        .text_xs()
-                                        .text_color(rgb(0x00C950))
-                                        .font_bold(),
+                                    div()
+                                        .flex()
+                                        .child(
+                                            Label::new("VOICE CONNECTED")
+                                                .text_xs()
+                                                .text_color(rgb(0x00C950))
+                                                .font_bold(),
+                                        )
+                                        .child(
+                                            Label::new(format!("{latency} ms"))
+                                                .ml_2()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted),
+                                        ),
                                 )
                                 .child(Label::new(name).text_sm().font_medium())
                             }),

@@ -206,17 +206,23 @@ impl PacketSender {
 
     /// Ping message to periodically measure latency
     fn send_ping(&mut self) {
-        if let Some((user_id, addr)) = *self.addr.lock().unwrap() {
-            self.buf.clear();
+        let now = Instant::now();
 
-            to_udp_packet_bytes(&mut self.buf, user_id.value, &Ping);
-
-            self.last_send = Instant::now();
-            if let Ok(mut last_ping) = self.shared.last_ping.lock() {
-                *last_ping = Instant::now();
+        if let Ok(mut last_ping) = self.shared.last_ping.lock() {
+            if (now - *last_ping) <= Duration::from_secs(2) {
+                return;
             }
 
-            _ = self.socket.send_to(&self.buf, addr);
+            *last_ping = now;
+
+            if let Some((user_id, addr)) = *self.addr.lock().unwrap() {
+                self.buf.clear();
+
+                to_udp_packet_bytes(&mut self.buf, user_id.value, &Ping);
+
+                self.last_send = Instant::now();
+                _ = self.socket.send_to(&self.buf, addr);
+            }
         }
     }
 
@@ -455,9 +461,7 @@ impl PacketSender {
                 self.send_audio_marker();
             }
 
-            if self.last_send.elapsed() > Duration::from_secs(2) {
-                self.send_ping();
-            }
+            self.send_ping();
         }
     }
 }
@@ -465,6 +469,7 @@ impl PacketSender {
 fn spawn_receiver(
     socket: Arc<UdpSocket>,
     #[cfg(target_os = "linux")] mut video_controller: VideoPlaybackController,
+    to_ui_tx: broadcast::Sender<StreamingToUIMessage>,
     shared_state: Arc<StreamingSharedState>,
     mut audio_packet_input: AudioPlaybackPacketInput,
 ) {
@@ -484,11 +489,13 @@ fn spawn_receiver(
 
                 match packet.payload {
                     UDPPayloadType::Pong(_) => {
-                        //                         if let Ok(mut ping_state) = shared_state.ping.lock() {
-                        //                             let now = Instant::now();
-                        //
-                        //                             ping_state.latency = (now - ping_state.last_ping).as_millis() as u32;
-                        //                         }
+                        if let Ok(mut last_ping) = shared_state.last_ping.lock() {
+                            let now = Instant::now();
+                            let latency = (now - *last_ping).as_millis() as u32;
+
+                            *last_ping = now;
+                            _ = to_ui_tx.send(StreamingToUIMessage::Latency(latency));
+                        }
                     }
                     UDPPayloadType::Audio(audio_bytes) => {
                         let mut audio_packet = EncodedAudioPacket::default();
@@ -614,10 +621,23 @@ impl StreamingState {
                 let socket = socket.clone();
                 let shared_state = shared_state.clone();
 
+                let streaming_to_ui_tx = streaming_to_ui_tx.clone();
+
                 move || {
                     cfg_select! {
-                        target_os = "linux" => spawn_receiver(socket, video_playback, shared_state, audio_packet_input),
-                        _ => spawn_receiver(socket, shared_state, audio_packet_input),
+                        target_os = "linux" => spawn_receiver(
+                            socket,
+                            video_playback,
+                            streaming_to_ui_tx,
+                            shared_state,
+                            audio_packet_input
+                        ),
+                        _ => spawn_receiver(
+                            socket,
+                            streaming_to_ui_tx,
+                            shared_state,
+                            audio_packet_input
+                        ),
                     }
                 }
             })
