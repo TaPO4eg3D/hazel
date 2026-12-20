@@ -11,6 +11,7 @@ use crate::{
 pub struct VoiceChannelMember {
     pub id: UserId,
     pub name: String,
+    pub lost_connection: bool,
 
     pub state: VoiceChannelUserState,
 }

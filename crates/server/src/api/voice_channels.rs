@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use rpc::common::Empty;
 use rpc::models::common::{APIError, APIResult, RPCMethod, RPCNotification, ServerErr};
 use rpc::models::markers::TaggedEntity;
@@ -56,10 +54,22 @@ impl RPCHandle for GetVoiceChannels {
                             continue;
                         };
 
+                        let lost_connection = {
+                            if let Some(client) = app_state.connected_clients.get(&voice_user.id) {
+                                let state = client.read()?;
+
+                                state.lost_connection.is_some()
+                                    || state.active_voice_channel.is_none()
+                            } else {
+                                true
+                            }
+                        };
+
                         members.push(VoiceChannelMember {
                             id: voice_user.id,
                             name: user.username,
                             state: voice_user.state,
+                            lost_connection,
                         });
                     }
 
@@ -98,10 +108,8 @@ impl RPCHandle for UpdateVoiceChannelUserState {
         };
 
         let current_user_id = {
-            connection_state
-                .read()?
-                .get_user_id()
-                .expect("Auth is checked by RPCHandle")
+            let connection_state = connection_state.read()?;
+            Self::get_current_user(&connection_state)
         };
 
         {

@@ -170,6 +170,7 @@ impl RenderOnce for LoginScreen {
                             .child(
                                 Button::new("disconnect-btn")
                                     .mt_2()
+                                    .icon(Icon::new(IconName::Unplug))
                                     .label("Disconnect")
                                     .danger()
                                     .disabled(!self.is_connecting)

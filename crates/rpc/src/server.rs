@@ -214,20 +214,21 @@ where
     }
 }
 
-pub async fn serve<AppState, ConnState>(
+pub async fn serve<AppState, ConnState, T>(
     addr: &str,
     router: RpcRouter<AppState, ConnState>,
     on_disconnect: impl Fn(
         AppState,
         ConnState,
         DisconnectInfo,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>>
+    ) -> Pin<Box<dyn Future<Output = T> + Send + Sync>>
     + Send
     + Sync
     + 'static,
 ) where
     AppState: Clone + Send + Sync + 'static,
     ConnState: Clone + Send + Sync + 'static,
+    T: Send + Sync + 'static,
 {
     let listener = TcpListener::bind(addr)
         .await

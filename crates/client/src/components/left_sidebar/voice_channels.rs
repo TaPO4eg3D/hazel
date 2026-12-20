@@ -135,7 +135,21 @@ impl RenderOnce for VoiceMemberComponent {
                             .items_center()
                             .py_2()
                             .px_3()
-                            .child(Icon::new(IconName::User).mr_2().with_size(Size::Medium))
+                            .child({
+                                let mut icon = Icon::new(if self.member.lost_connection {
+                                    IconName::WarnSign
+                                } else {
+                                    IconName::User
+                                })
+                                .mr_2()
+                                .with_size(Size::Medium);
+
+                                if self.member.lost_connection {
+                                    icon = icon.text_color(cx.theme().warning);
+                                }
+
+                                icon
+                            })
                             .child(
                                 div()
                                     .flex()

@@ -103,7 +103,6 @@ impl NoAuthRPCHandle for Login {
 
         {
             let mut state = connection_state.write()?;
-
             state.user = Some(user);
         }
 

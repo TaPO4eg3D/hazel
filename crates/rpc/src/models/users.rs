@@ -24,7 +24,6 @@ pub struct Disconnect {
 pub enum UserConnectionUpdateMessage {
     Connected(UserInfo),
     LostConnection((UserId, Option<VoiceChannelId>)),
-    RecoveredConnection((UserId, Option<VoiceChannelId>)),
     Disconnected,
 }
 

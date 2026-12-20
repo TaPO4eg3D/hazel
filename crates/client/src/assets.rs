@@ -55,6 +55,7 @@ pub enum IconName {
     Lock,
     Server,
     Loader,
+    Unplug,
     Eye,
     Mic,
     MicOff,
@@ -76,5 +77,6 @@ pub enum IconName {
     User,
     Users,
     EllipsisVertical,
+    WarnSign,
     VolumeFull,
 }

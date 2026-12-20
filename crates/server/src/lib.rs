@@ -1,6 +1,9 @@
 use std::sync::{Arc, RwLock};
 
-use rpc::server::{RpcRouter, serve};
+use rpc::{
+    models::common::APIError,
+    server::{RpcRouter, serve},
+};
 
 use crate::{
     config::Config,
@@ -46,18 +49,15 @@ pub async fn start_server(config: Config) {
                 println!("Connection closed: {disconnect_info:?}");
 
                 Box::pin(async move {
-                    let conn_state = connection_state
-                        .read::<()>()
-                        .ok()
-                        .map(|value| value.clone());
+                    let disconnected = connection_state.read()?.disconnected;
 
-                    if let Some(conn_state) = conn_state {
-                        if conn_state.disconnected {
-                            conn_state.disconnect(&app_state.clone()).await;
-                        } else {
-                            conn_state.lost_connection(&app_state.clone()).await
-                        }
+                    if disconnected {
+                        connection_state.disconnect(&app_state.clone()).await?;
+                    } else {
+                        connection_state.lost_connection(&app_state.clone()).await?;
                     }
+
+                    Ok::<(), APIError<()>>(())
                 })
             },
         )

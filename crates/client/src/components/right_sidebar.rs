@@ -4,7 +4,7 @@ use gpui_kit::{
     App, ClickEvent, Entity, IntoElement, ParentElement as _, RenderOnce, Styled, Window,
     base::StyledExt,
     component::{
-        Icon, Sizable as _, Size,
+        ActiveTheme as _, Icon, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
         label::Label,
         scroll::ScrollableElement,
@@ -52,7 +52,21 @@ impl RenderOnce for RightSidebar {
                 div()
                     .flex()
                     .items_center()
-                    .child(Icon::new(IconName::User).mr_2().with_size(Size::Medium))
+                    .child({
+                        let mut icon = Icon::new(if client.lost_connection {
+                            IconName::WarnSign
+                        } else {
+                            IconName::User
+                        })
+                        .mr_2()
+                        .with_size(Size::Medium);
+
+                        if client.lost_connection {
+                            icon = icon.text_color(cx.theme().warning);
+                        }
+
+                        icon
+                    })
                     .child(
                         div()
                             .flex()
@@ -81,6 +95,7 @@ impl RenderOnce for RightSidebar {
             .child(
                 Button::new("disconnect-btn")
                     .mt_2()
+                    .icon(Icon::new(IconName::Unplug))
                     .label("Disconnect")
                     .danger()
                     .when_some(self.on_disconnect, |this, on_disconnect| {

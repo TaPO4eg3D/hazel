@@ -106,6 +106,7 @@ impl VoiceChannelMember {
         id: UserId,
         name: SharedString,
         state: VoiceChannelUserState,
+        lost_connection: bool,
         cx: &mut Context<ServerConnectionState>,
     ) -> Self {
         let output_volume = cx.new(|_cx| {
@@ -121,7 +122,7 @@ impl VoiceChannelMember {
             name,
             state,
 
-            lost_connection: false,
+            lost_connection,
             is_talking: false,
 
             output_volume: output_volume.clone(),
@@ -558,6 +559,15 @@ impl ServerConnectionState {
 
                 this.active_voice_channel_id = Some(id);
                 if let Some(channel) = this.get_active_channel_mut() {
+                    channel.modify(
+                        user_id,
+                        |member| {
+                            member.lost_connection = false;
+                            true
+                        },
+                        cx,
+                    );
+
                     let channel_members =
                         channel.members.read(cx).keys().copied().collect::<Vec<_>>();
 
@@ -640,6 +650,7 @@ impl ServerConnectionState {
                                     member.id,
                                     member.name.clone().into(),
                                     member.state,
+                                    member.lost_connection,
                                     cx,
                                 ),
                                 cx,
@@ -661,6 +672,7 @@ impl ServerConnectionState {
                                         member.id,
                                         member.name.clone().into(),
                                         member.state,
+                                        member.lost_connection,
                                         cx,
                                     ),
                                 )
@@ -718,13 +730,13 @@ impl ServerConnectionState {
                 this.update(cx, move |this, cx| {
                     match event.message {
                         UserConnectionUpdateMessage::Connected(user) => {
-                            this.connected_clients.insert(
-                                user.id.value,
-                                ConnectedClient {
+                            this.connected_clients
+                                .entry(user.id.value)
+                                .and_modify(|user| user.lost_connection = false)
+                                .or_insert(ConnectedClient {
                                     name: SharedString::new(user.username),
-                                    lost_connection: false,
-                                },
-                            );
+                                    lost_connection: user.lost_connection,
+                                });
                         }
                         UserConnectionUpdateMessage::Disconnected => {
                             this.connected_clients.remove(&event.user_id.value);
@@ -744,27 +756,6 @@ impl ServerConnectionState {
                                     user_id,
                                     |member| {
                                         member.lost_connection = true;
-                                        true
-                                    },
-                                    cx,
-                                );
-                            }
-                        }
-                        UserConnectionUpdateMessage::RecoveredConnection((
-                            user_id,
-                            voice_channel_id,
-                        )) => {
-                            if let Some(client) = this.connected_clients.get_mut(&user_id.value) {
-                                client.lost_connection = false;
-                            }
-
-                            if let Some(channel) =
-                                voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
-                            {
-                                channel.modify(
-                                    user_id,
-                                    |member| {
-                                        member.lost_connection = false;
                                         true
                                     },
                                     cx,
@@ -804,10 +795,16 @@ impl ServerConnectionState {
                 match event.message {
                     VoiceChannelUpdateMessage::UserConnected(user_id) => {
                         // If user is already present, skip processing
-                        channel.members.read_with(cx, |_this, _cx| {});
+                        if channel.contains(user_id, cx) {
+                            channel.modify(
+                                user_id,
+                                |member| {
+                                    member.lost_connection = false;
+                                    true
+                                },
+                                cx,
+                            );
 
-                        let is_present = channel.contains(user_id, cx);
-                        if is_present {
                             continue;
                         }
 
@@ -831,6 +828,7 @@ impl ServerConnectionState {
                                 user.id,
                                 user.username.into(),
                                 VoiceChannelUserState::default(),
+                                user.lost_connection,
                                 cx,
                             );
 

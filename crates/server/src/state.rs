@@ -213,66 +213,6 @@ pub struct ConnectionStateInner {
 }
 
 impl ConnectionStateInner {
-    /// Disconnect the user from the server and notify everyone involved
-    pub async fn disconnect(&self, state: &AppState) {
-        let user_id = self.get_user_id();
-        let channel_id = self.active_voice_channel;
-
-        state.disconnect(self.get_user_id());
-        self.disconnect_from_voice_channel(state);
-
-        let Some(user_id) = user_id else {
-            return;
-        };
-
-        let writers = state
-            .connected_clients
-            .iter()
-            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
-            .collect::<Vec<_>>();
-
-        for writer in writers {
-            if let Some(channel_id) = channel_id {
-                VoiceChannelUpdate {
-                    channel_id,
-                    message: VoiceChannelUpdateMessage::UserDisconnected(user_id),
-                }
-                .notify(&writer)
-                .await;
-            }
-
-            UserConnectionUpdate {
-                user_id,
-                message: UserConnectionUpdateMessage::Disconnected,
-            }
-            .notify(&writer)
-            .await;
-        }
-    }
-
-    pub async fn lost_connection(&self, state: &AppState) {
-        let user_id = self.get_user_id();
-        let Some(user_id) = user_id else {
-            return;
-        };
-
-        let channel_id = self.active_voice_channel;
-        let writers = state
-            .connected_clients
-            .iter()
-            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
-            .collect::<Vec<_>>();
-
-        for writer in writers {
-            UserConnectionUpdate {
-                user_id,
-                message: UserConnectionUpdateMessage::LostConnection((user_id, channel_id)),
-            }
-            .notify(&writer)
-            .await;
-        }
-    }
-
     pub fn get_user_id(&self) -> Option<UserId> {
         self.user.as_ref().map(|user| user.tagged_id())
     }
@@ -314,6 +254,79 @@ impl ConnectionState {
         };
 
         Ok(conn_state)
+    }
+
+    /// Disconnect the user from the server and notify everyone involved
+    pub async fn disconnect(&self, state: &AppState) -> Result<(), APIError<()>> {
+        let (user_id, channel_id) = {
+            let state = self.read()?;
+
+            (state.get_user_id(), state.active_voice_channel)
+        };
+
+        state.disconnect(user_id);
+        self.write()?.disconnect_from_voice_channel(state);
+
+        let Some(user_id) = user_id else {
+            return Ok(());
+        };
+
+        let writers = state
+            .connected_clients
+            .iter()
+            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
+            .collect::<Vec<_>>();
+
+        for writer in writers {
+            if let Some(channel_id) = channel_id {
+                VoiceChannelUpdate {
+                    channel_id,
+                    message: VoiceChannelUpdateMessage::UserDisconnected(user_id),
+                }
+                .notify(&writer)
+                .await;
+            }
+
+            UserConnectionUpdate {
+                user_id,
+                message: UserConnectionUpdateMessage::Disconnected,
+            }
+            .notify(&writer)
+            .await;
+        }
+
+        Ok(())
+    }
+
+    pub async fn lost_connection(&self, state: &AppState) -> Result<(), APIError<()>> {
+        let (user_id, channel_id) = {
+            let state = self.read()?;
+
+            (state.get_user_id(), state.active_voice_channel)
+        };
+
+        let Some(user_id) = user_id else {
+            return Ok(());
+        };
+
+        self.write()?.disconnected = true;
+
+        let writers = state
+            .connected_clients
+            .iter()
+            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
+            .collect::<Vec<_>>();
+
+        for writer in writers {
+            UserConnectionUpdate {
+                user_id,
+                message: UserConnectionUpdateMessage::LostConnection((user_id, channel_id)),
+            }
+            .notify(&writer)
+            .await;
+        }
+
+        Ok(())
     }
 }
 
