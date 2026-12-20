@@ -247,10 +247,11 @@ impl VoiceChannelsComponent {
 
             let members = channel
                 .members
-                .into_iter()
+                .read(cx)
+                .values()
                 .map(|member| VoiceMemberComponent {
                     connection_state: self.connection_state.clone(),
-                    member,
+                    member: member.clone(),
                 });
 
             div()

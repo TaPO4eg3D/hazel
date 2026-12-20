@@ -16,7 +16,6 @@ use tokio::{
     sync::{
         mpsc::{self, Receiver as MPSCReceiver, Sender as MPSCSender},
         oneshot::{self, Sender as OneshotSender},
-        watch::{self, Receiver as WatchReceiver, Sender as WatchSender},
     },
     task::JoinSet,
     time,
@@ -63,6 +62,7 @@ struct ClientConnectionInner {
 #[derive(Clone, Debug)]
 pub struct ClientConnection {
     inner: Arc<ClientConnectionInner>,
+    #[expect(dead_code)]
     tasks: Arc<JoinSet<()>>,
 }
 

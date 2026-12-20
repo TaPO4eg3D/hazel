@@ -1,14 +1,11 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, VisualContext, Window,
-    base::{
-        Disableable as _, StyledExt as _,
-        input::{InputEvent, InputState},
-    },
+    App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, Styled as _, Window,
+    base::{Disableable as _, StyledExt as _, input::InputState},
     component::{
-        ActiveTheme as _, Icon, WindowExt as _,
+        ActiveTheme as _, Icon,
         button::{Button, ButtonVariants as _},
         input::Input,
         label::Label,
@@ -17,25 +14,8 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use rpc::{
-    client::ClientConnection,
-    models::{
-        auth::{
-            GetSessionKey, GetSessionKeyError, GetSessionKeyPayload, GetSessionKeyResponse,
-            LoginError, LoginPayload,
-        },
-        common::{APIError, RPCMethod},
-        markers::UserId,
-    },
-};
-use sea_orm::{ActiveModelTrait, ActiveValue::Set};
 
-use crate::{
-    assets::IconName,
-    components::connection_state::RpcConnectionInfo,
-    db::{DBConnectionManager, entity::registry},
-    gpui_tokio::Tokio,
-};
+use crate::assets::IconName;
 
 pub struct ConnectionInfoRaw {
     pub username: String,
@@ -85,12 +65,6 @@ pub struct LoginScreen {
 
     connection_info: Entity<ConnectionInfo>,
     on_click: Option<OnClickCallback>,
-}
-
-enum ConnectionResult {
-    NewUser,
-    ExistingAcount,
-    Failed(String),
 }
 
 impl LoginScreen {

@@ -20,7 +20,7 @@ pub struct Disconnect {
     error: (),
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum UserConnectionUpdateMessage {
     Connected(UserInfo),
     LostConnection((UserId, Option<VoiceChannelId>)),
@@ -28,7 +28,7 @@ pub enum UserConnectionUpdateMessage {
     Disconnected,
 }
 
-#[derive(Serialize, Deserialize, Debug, RPCNotification)]
+#[derive(Serialize, Deserialize, Debug, Clone, RPCNotification)]
 pub struct UserConnectionUpdate {
     pub user_id: UserId,
     pub message: UserConnectionUpdateMessage,

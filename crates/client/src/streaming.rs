@@ -2,15 +2,11 @@
 use std::path::Path;
 use std::{
     net::{SocketAddr, UdpSocket},
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::Ordering},
     thread,
     time::{Duration, Instant},
 };
 
-use atomic_float::AtomicF32;
 use bytes::{Bytes, BytesMut};
 use capture::{
     CaptureNotifier, WaitResult,
@@ -24,7 +20,7 @@ use capture::{
         },
     },
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 
 #[cfg(target_os = "linux")]
 use capture::video::{
@@ -37,7 +33,7 @@ use capture::video::{
 use crossbeam::channel;
 
 use reed_solomon_simd::ReedSolomonEncoder;
-use ringbuf::{rb::shared, traits::Consumer as _};
+use ringbuf::traits::Consumer as _;
 use rpc::models::{markers::UserId, voice_channels::VideoSessionParams};
 use streaming_common::{
     BorrowedEncodedVideoFrameChunk, EncodedAudioPacket, Ping, StreamPacketHeader, UDPPacket,
@@ -661,46 +657,6 @@ impl StreamingState {
         }
     }
 
-    pub fn subscribe_to_playback_updates(&self) -> broadcast::Receiver<PlaybackToUIMessage> {
-        self.playback_to_ui_tx.subscribe()
-    }
-
-    pub fn subscribe_to_streaming_updates(&self) -> broadcast::Receiver<StreamingToUIMessage> {
-        self.streaming_to_ui_tx.subscribe()
-    }
-
-    pub async fn set_noise_reduction(&self, noise_reduction: NoiseReductionAlgorithm) {
-        _ = self
-            .streaming_from_ui_tx
-            .send(StreamingFromUIMessage::NoiseReduction(noise_reduction))
-            .await;
-    }
-
-    pub async fn set_input_volume_modifier(&self, value: f32) {
-        _ = self
-            .streaming_from_ui_tx
-            .send(StreamingFromUIMessage::VolumeModifier(value))
-            .await;
-    }
-
-    pub fn set_output_volume_modifier(&self, value: f32) {
-        self.audio_playback_output_state
-            .volume
-            .store(value, Ordering::Relaxed);
-    }
-
-    pub fn get_playback_controller(&self) -> AudioPlaybackController {
-        self.audio_playback.clone()
-    }
-
-    pub fn get_device_registry(&self) -> DeviceRegistry {
-        self.audio_device_registry.clone()
-    }
-
-    pub fn get_capture_controller(&self) -> AudioCaptureController {
-        self.audio_capture.clone()
-    }
-
     pub fn connect(&self, user_id: UserId, addr: SocketAddr) {
         let mut state = self.stream_addr.lock().unwrap();
         *state = Some((user_id, addr));
@@ -715,7 +671,25 @@ impl StreamingState {
         let mut state = self.stream_addr.lock().unwrap();
         *state = None;
     }
+}
 
+/// ==========================
+/// Streaming Events functions
+/// ==========================
+impl StreamingState {
+    pub fn subscribe_to_playback_updates(&self) -> broadcast::Receiver<PlaybackToUIMessage> {
+        self.playback_to_ui_tx.subscribe()
+    }
+
+    pub fn subscribe_to_streaming_updates(&self) -> broadcast::Receiver<StreamingToUIMessage> {
+        self.streaming_to_ui_tx.subscribe()
+    }
+}
+
+/// ==========================
+/// Video streaming functions
+/// ==========================
+impl StreamingState {
     #[cfg(target_os = "linux")]
     pub async fn start_screencast(&self, framerate: f64) -> Option<FrameRecv<gpui_kit::DMABuffer>> {
         let notifier = self.capture_notifier.clone();
@@ -791,18 +765,50 @@ impl StreamingState {
             .video_command_tx
             .send(DecodingWorkerCommand::RemoveClient(user_id));
     }
+}
 
-    pub async fn register_voice_member(&self, user_id: UserId) {
+/// ==========================
+/// Voice streaming functions
+/// ==========================
+impl StreamingState {
+    pub async fn set_noise_reduction(&self, noise_reduction: NoiseReductionAlgorithm) {
+        _ = self
+            .streaming_from_ui_tx
+            .send(StreamingFromUIMessage::NoiseReduction(noise_reduction))
+            .await;
+    }
+
+    pub async fn set_input_volume_modifier(&self, value: f32) {
+        _ = self
+            .streaming_from_ui_tx
+            .send(StreamingFromUIMessage::VolumeModifier(value))
+            .await;
+    }
+
+    pub fn set_output_volume_modifier(&self, value: f32) {
+        self.audio_playback_output_state
+            .volume
+            .store(value, Ordering::Relaxed);
+    }
+
+    pub async fn set_voice_members(&self, users: Vec<i32>) {
+        _ = self
+            .audio_packet_command_tx
+            .send(PlaybackFromUIMessage::SetClients(users))
+            .await
+    }
+
+    pub async fn add_voice_member(&self, user_id: UserId) {
         _ = self
             .audio_packet_command_tx
             .send(PlaybackFromUIMessage::AddClient(user_id.value))
             .await
     }
 
-    pub async fn unregister_voice_member(&self, user_id: UserId) {
+    pub async fn remove_voice_member(&self, user_id: UserId) {
         _ = self
             .audio_packet_command_tx
-            .send(PlaybackFromUIMessage::AddClient(user_id.value))
+            .send(PlaybackFromUIMessage::RemoveClient(user_id.value))
             .await
     }
 
@@ -811,5 +817,17 @@ impl StreamingState {
             .audio_packet_command_tx
             .send(PlaybackFromUIMessage::ChangeVolume((user_id.value, value)))
             .await
+    }
+
+    pub fn get_playback_controller(&self) -> AudioPlaybackController {
+        self.audio_playback.clone()
+    }
+
+    pub fn get_device_registry(&self) -> DeviceRegistry {
+        self.audio_device_registry.clone()
+    }
+
+    pub fn get_capture_controller(&self) -> AudioCaptureController {
+        self.audio_capture.clone()
     }
 }

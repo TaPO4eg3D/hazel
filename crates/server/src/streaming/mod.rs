@@ -91,7 +91,7 @@ pub async fn open_udp_socket(app_state: AppState, udp_addr: &str) -> AResult<()>
 
         match packet.payload {
             UDPPayloadType::Audio(_) => {
-                for user in voice_users.iter() {
+                for user in voice_users.values() {
                     if user.id == current_user_id {
                         continue;
                     }
@@ -106,7 +106,7 @@ pub async fn open_udp_socket(app_state: AppState, udp_addr: &str) -> AResult<()>
                 }
             }
             UDPPayloadType::Video(_) => {
-                let Some(host) = voice_users.iter().find(|user| user.id == current_user_id) else {
+                let Some(host) = voice_users.get(&current_user_id.value) else {
                     continue;
                 };
 

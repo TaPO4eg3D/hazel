@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt::Debug,
     future::Future,
     net::SocketAddr,
@@ -72,7 +73,7 @@ impl VoiceChannelUser {
 /// This state holds connected users to respective channels
 pub struct ChannelsState {
     pub text_channels: DashMap<TextChannelId, Vec<UserId>>,
-    pub voice_channels: DashMap<VoiceChannelId, Vec<VoiceChannelUser>>,
+    pub voice_channels: DashMap<VoiceChannelId, BTreeMap<i32, VoiceChannelUser>>,
 }
 
 impl ChannelsState {
@@ -89,7 +90,7 @@ impl ChannelsState {
             return false;
         };
 
-        users.retain(|user| user.id != user_id);
+        users.remove(&user_id.value);
 
         true
     }
@@ -158,6 +159,31 @@ impl AppState {
             };
 
             f(state).await
+        }
+    }
+
+    pub async fn broadcast<Msg>(&self, self_id: UserId, msg: Msg)
+    where
+        Msg: RPCNotification,
+    {
+        for value in self.connected_clients.iter() {
+            let (user_id, writer) = {
+                let Ok(state) = value.read::<()>() else {
+                    continue;
+                };
+
+                (state.get_user_id(), state.writer.clone())
+            };
+
+            let Some(user_id) = user_id else {
+                continue;
+            };
+
+            if user_id == self_id {
+                continue;
+            }
+
+            msg.clone().notify(&writer).await;
         }
     }
 }

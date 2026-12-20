@@ -45,7 +45,7 @@ pub trait RPCMethod {
     }
 }
 
-pub trait RPCNotification: Serialize + DeserializeOwned {
+pub trait RPCNotification: Clone + Serialize + DeserializeOwned {
     fn key() -> &'static str;
 
     #[allow(async_fn_in_trait)]

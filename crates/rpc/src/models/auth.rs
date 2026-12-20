@@ -128,7 +128,7 @@ pub enum GetCurrentUserError {
     ServerError,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UserInfo {
     pub id: UserId,
     pub username: String,

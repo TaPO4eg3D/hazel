@@ -1,7 +1,6 @@
-use std::rc::Rc;
 
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
+    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
     Render, Styled, Window,
     base::StyledExt as _,
     component::{
@@ -9,7 +8,6 @@ use gpui_kit::{
         separator::Separator,
     },
     div,
-    prelude::FluentBuilder as _,
     px,
 };
 use rpc::{client::ClientConnection, models::markers::UserId};

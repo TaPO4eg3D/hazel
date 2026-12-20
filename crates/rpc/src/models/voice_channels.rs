@@ -7,7 +7,7 @@ use crate::{
     models::markers::{UserId, VoiceChannelId},
 };
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VoiceChannelMember {
     pub id: UserId,
     pub name: String,
@@ -15,7 +15,7 @@ pub struct VoiceChannelMember {
     pub state: VoiceChannelUserState,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VoiceChannel {
     pub id: VoiceChannelId,
     pub name: String,
@@ -23,7 +23,7 @@ pub struct VoiceChannel {
     pub members: Vec<VoiceChannelMember>,
 }
 
-#[derive(Serialize, Deserialize, Debug, RPCNotification)]
+#[derive(Serialize, Deserialize, Clone, Debug, RPCNotification)]
 pub struct VoiceChannelUpdate {
     pub channel_id: VoiceChannelId,
     pub message: VoiceChannelUpdateMessage,
@@ -68,7 +68,7 @@ pub struct UpdateVoiceChannelUserState {
     error: (),
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum VoiceChannelUpdateMessage {
     UserConnected(UserId),
     UserDisconnected(UserId),
@@ -107,19 +107,19 @@ impl VideoSessionParams {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, RPCNotification)]
+#[derive(Serialize, Deserialize, Debug, Clone, RPCNotification)]
 pub enum OwnedScreenCastUpdate {
     ParamsUpdated(VideoSessionParams),
     IDRFrameRequested,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum WatchedScreenCastUpdateMessage {
     ParamsUpdated(VideoSessionParams),
     SessionEnded,
 }
 
-#[derive(Serialize, Deserialize, Debug, RPCNotification)]
+#[derive(Serialize, Deserialize, Debug, Clone, RPCNotification)]
 pub struct WatchedScreenCastUpdate {
     pub user_id: UserId,
     pub message: WatchedScreenCastUpdateMessage,

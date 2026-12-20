@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use rpc::common::Empty;
 use rpc::models::common::{APIError, APIResult, RPCMethod, RPCNotification, ServerErr};
 use rpc::models::markers::TaggedEntity;
@@ -38,7 +40,7 @@ impl RPCHandle for GetVoiceChannels {
                 if let Some(voice_users) = connected_users {
                     let mut members = vec![];
 
-                    for voice_user in voice_users.iter() {
+                    for voice_user in voice_users.values() {
                         let user = User::find_by_id(voice_user.id.value)
                             .one(&app_state.db)
                             .await
@@ -108,14 +110,8 @@ impl RPCHandle for UpdateVoiceChannelUserState {
                 return Ok(());
             };
 
-            for voice_user in voice_users.iter_mut() {
-                if voice_user.id != current_user_id {
-                    continue;
-                }
-
-                voice_user.state = user_state;
-
-                break;
+            if let Some(user) = voice_users.get_mut(&current_user_id.value) {
+                user.state = user_state;
             }
         }
 
@@ -170,7 +166,7 @@ impl RPCHandle for LeaveVoiceChannel {
 
         // Cleanup channel state
         if let Some(mut users) = app_state.channels.voice_channels.get_mut(&active_channel) {
-            users.retain(|user| user.id != current_user_id);
+            users.remove(&current_user_id.value);
         }
 
         for value in app_state.connected_clients.iter() {
@@ -202,8 +198,6 @@ impl RPCHandle for JoinVoiceChannel {
         connection_state: ConnectionState,
         JoinVoiceChannelPayload { channel_id }: JoinVoiceChannelPayload,
     ) -> APIResult<(), JoinVoiceChannelError> {
-        println!("Join Voice Channel");
-
         let exists = VoiceChannel::find_by_id(channel_id.value)
             .exists(&app_state.db)
             .await
@@ -216,14 +210,15 @@ impl RPCHandle for JoinVoiceChannel {
         let current_user_id = Self::get_current_user(&*connection_state.read()?);
 
         {
-            app_state
+            let mut channel = app_state
                 .channels
                 .voice_channels
                 .entry(channel_id)
-                .and_modify(|v| {
-                    v.push(VoiceChannelUser::new(current_user_id));
-                })
-                .or_insert_with(|| vec![VoiceChannelUser::new(current_user_id)]);
+                .or_default();
+
+            channel
+                .entry(current_user_id.value)
+                .or_insert_with(|| VoiceChannelUser::new(current_user_id));
         }
 
         {
@@ -231,26 +226,15 @@ impl RPCHandle for JoinVoiceChannel {
             state.active_voice_channel = Some(channel_id);
         }
 
-        for value in app_state.connected_clients.iter() {
-            let user_id = value.read()?.get_user_id();
-
-            let Some(user_id) = user_id else {
-                continue;
-            };
-
-            if user_id == current_user_id {
-                continue;
-            }
-
-            let writer = value.read()?.writer.clone();
-
-            VoiceChannelUpdate {
-                channel_id,
-                message: VoiceChannelUpdateMessage::UserConnected(current_user_id),
-            }
-            .notify(&writer)
+        app_state
+            .broadcast(
+                current_user_id,
+                VoiceChannelUpdate {
+                    channel_id,
+                    message: VoiceChannelUpdateMessage::UserConnected(current_user_id),
+                },
+            )
             .await;
-        }
 
         Ok(())
     }
@@ -281,8 +265,7 @@ impl RPCHandle for StartScreenCast {
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let user_state = channel_users
-            .iter_mut()
-            .find(|user| user.id == host_id)
+            .get_mut(&host_id.value)
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let params = VideoSessionParams::new(width, height);
@@ -292,24 +275,14 @@ impl RPCHandle for StartScreenCast {
         user_state.state.is_streaming = true;
 
         let host_state = user_state.state;
-
         app_state
-            .for_each_user(async |client| {
-                let Some(user_id) = client.get_user_id() else {
-                    return;
-                };
-
-                if user_id == host_id {
-                    return;
-                }
-
+            .broadcast(
+                host_id,
                 VoiceChannelUpdate {
                     channel_id,
                     message: VoiceChannelUpdateMessage::UserStateUpdated((host_id, host_state)),
-                }
-                .notify(&client.writer)
-                .await;
-            })
+                },
+            )
             .await;
 
         Ok(params)
@@ -340,8 +313,7 @@ impl RPCHandle for StopScreenCast {
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let host_state = channel_users
-            .iter_mut()
-            .find(|user| user.id == host_id)
+            .get_mut(&host_id.value)
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         if let Some(session) = host_state.screencast_session.as_ref() {
@@ -417,16 +389,14 @@ impl RPCHandle for JoinScreenCast {
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let user_state = channel_users
-            .iter_mut()
-            .find(|user| user.id == user_id)
+            .get_mut(&user_id.value)
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         user_state.joined_streams.push(host_id);
 
         let host_state = channel_users
-            .iter_mut()
-            .find(|user| user.id == host_id)
-            .ok_or(APIError::Err(WatchScreenCastError::InvalidHostId))?;
+            .get_mut(&host_id.value)
+            .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let session = host_state
             .screencast_session
@@ -467,16 +437,14 @@ impl RPCHandle for LeaveScreenCast {
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let user_state = channel_users
-            .iter_mut()
-            .find(|user| user.id == user_id)
+            .get_mut(&user_id.value)
             .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         user_state.joined_streams.retain(|id| id != &host_id);
 
         let host_state = channel_users
-            .iter_mut()
-            .find(|user| user.id == host_id)
-            .ok_or(APIError::Err(WatchScreenCastError::InvalidHostId))?;
+            .get_mut(&host_id.value)
+            .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
         let session = host_state
             .screencast_session
@@ -504,15 +472,14 @@ impl RPCHandle for RequestIDRFrame {
         };
 
         let writer = {
-            let mut channel_users = app_state
+            let channel_users = app_state
                 .channels
                 .voice_channels
                 .get_mut(&channel_id)
                 .ok_or(APIError::ServerErr(ServerErr::InternalErr))?;
 
             channel_users
-                .iter_mut()
-                .find(|user| user.id == host_id)
+                .contains_key(&host_id.value)
                 .ok_or(APIError::Err(WatchScreenCastError::InvalidHostId))?;
 
             let host_state = app_state

@@ -6,7 +6,7 @@ use capture::audio::{AudioDevice, playback::PlaybackToUIMessage};
 use capture::video::frames::{FrameRecv, frame_channel};
 
 use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString,
+    AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString,
     Subscription, Task, WeakEntity, Window,
     base::slider::{SliderEvent, SliderState, SliderValue},
     component::{WindowExt as _, notification::Notification},
@@ -40,7 +40,50 @@ pub struct VoiceChannel {
     pub id: VoiceChannelId,
     pub name: SharedString,
 
-    pub members: Vec<VoiceChannelMember>,
+    pub members: Entity<BTreeMap<i32, VoiceChannelMember>>,
+}
+
+impl VoiceChannel {
+    fn insert_if_new<C: AppContext>(&self, member: VoiceChannelMember, cx: &mut C) {
+        self.members.update(cx, move |this, _cx| {
+            this.entry(member.id.value).or_insert(member);
+        });
+    }
+
+    fn retain<C: AppContext>(&self, f: impl Fn(&mut VoiceChannelMember) -> bool, cx: &mut C) {
+        self.members.update(cx, move |this, _cx| {
+            this.retain(|_, member| f(member));
+        });
+    }
+
+    fn remove<C: AppContext>(&self, id: UserId, cx: &mut C) {
+        self.members.update(cx, move |this, _cx| {
+            this.remove(&id.value);
+        });
+    }
+
+    fn contains<C: AppContext>(&self, id: UserId, cx: &mut C) -> bool {
+        self.members
+            .read_with(cx, |this, _cx| this.contains_key(&id.value))
+    }
+
+    fn modify<C: AppContext>(
+        &self,
+        id: UserId,
+        f: impl Fn(&mut VoiceChannelMember) -> bool,
+        cx: &mut C,
+    ) {
+        self.members.update(cx, move |this, cx| {
+            let mut modified = false;
+            if let Some(member) = this.get_mut(&id.value) {
+                modified = f(member);
+            }
+
+            if modified {
+                cx.notify();
+            }
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -55,7 +98,7 @@ pub struct VoiceChannelMember {
 
     pub output_volume: Entity<SliderState>,
 
-    _subscription: Option<Rc<Subscription>>,
+    _subscription: Rc<Subscription>,
 }
 
 impl VoiceChannelMember {
@@ -77,50 +120,33 @@ impl VoiceChannelMember {
             id,
             name,
             state,
+
             lost_connection: false,
             is_talking: false,
-            output_volume,
 
-            _subscription: None,
+            output_volume: output_volume.clone(),
+
+            _subscription: Rc::new(cx.subscribe(&output_volume, {
+                move |this, _, ev, cx| {
+                    let value = match ev {
+                        SliderEvent::Change(SliderValue::Single(value)) => *value,
+                        SliderEvent::Release(SliderValue::Single(value)) => *value,
+                        _ => return,
+                    };
+
+                    let volume = (value / 100.).powf(3.);
+                    // TODO: Throttle?
+                    cx.spawn({
+                        let streaming = this.streaming.clone();
+
+                        async move |_this, _cx| {
+                            streaming.set_member_volume(id, volume).await;
+                        }
+                    })
+                    .detach();
+                }
+            })),
         }
-    }
-
-    pub fn register(
-        &mut self,
-        streaming: &Rc<StreamingState>,
-        cx: &mut Context<ServerConnectionState>,
-    ) {
-        let user_id = self.id;
-
-        self._subscription = Some(Rc::new(cx.subscribe(&self.output_volume, {
-            move |this, _, ev, cx| {
-                let value = match ev {
-                    SliderEvent::Change(SliderValue::Single(value)) => *value,
-                    SliderEvent::Release(SliderValue::Single(value)) => *value,
-                    _ => return,
-                };
-
-                let volume = (value / 100.).powf(3.);
-                // TODO: Throttle?
-                cx.spawn({
-                    let streaming = this.streaming.clone();
-
-                    async move |_this, _cx| {
-                        streaming.set_member_volume(user_id, volume).await;
-                    }
-                })
-                .detach();
-            }
-        })));
-
-        cx.spawn({
-            let streaming = streaming.clone();
-
-            async move |_this, _cx| {
-                streaming.register_voice_member(user_id).await;
-            }
-        })
-        .detach();
     }
 }
 
@@ -335,9 +361,9 @@ impl ServerConnectionState {
                                 Notification::error("Failed to authenticate!"),
                                 window,
                                 cx,
-                            )
+                            );
 
-                            // TODO: Log out
+                            println!("TODO: Perform log out when auth failed during re-connection");
                         }
 
                         this.update(cx, |this, cx| {
@@ -513,8 +539,6 @@ impl ServerConnectionState {
         &mut self,
         id: VoiceChannelId,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
-        println!("Connect to voice channel");
-
         let user_id = self.user_id;
         let connection = self.rpc.clone();
         let server_address = self.rpc_info.server_address.clone();
@@ -532,17 +556,16 @@ impl ServerConnectionState {
                     return;
                 }
 
-                let streaming = this.streaming.clone();
-
                 this.active_voice_channel_id = Some(id);
                 if let Some(channel) = this.get_active_channel_mut() {
-                    for member in channel.members.iter_mut() {
-                        if member.id == user_id {
-                            continue;
-                        }
+                    let channel_members =
+                        channel.members.read(cx).keys().copied().collect::<Vec<_>>();
 
-                        member.register(&streaming, cx);
-                    }
+                    let streaming = this.streaming.clone();
+                    cx.spawn(async move |_this, _cx| {
+                        streaming.set_voice_members(channel_members).await;
+                    })
+                    .detach();
                 }
 
                 this.streaming
@@ -574,7 +597,7 @@ impl ServerConnectionState {
     pub fn leave_voice_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let user_id = self.user_id;
         if let Some(channel) = self.get_active_channel_mut() {
-            channel.members.retain(|member| member.id != user_id);
+            channel.remove(user_id, cx);
         };
 
         self.active_voice_channel_id = None;
@@ -605,25 +628,52 @@ impl ServerConnectionState {
             };
 
             this.update(cx, move |this, cx| {
-                this.voice_channels = channels
-                    .into_iter()
-                    .map(|channel| VoiceChannel {
-                        id: channel.id,
-                        name: channel.name.into(),
-                        members: channel
-                            .members
-                            .into_iter()
-                            .map(|member| {
+                for channel in channels {
+                    if let Some(voice_channel) = this
+                        .voice_channels
+                        .iter_mut()
+                        .find(|item| item.id == channel.id)
+                    {
+                        for member in channel.members.iter() {
+                            voice_channel.insert_if_new(
                                 VoiceChannelMember::new(
                                     member.id,
-                                    member.name.into(),
+                                    member.name.clone().into(),
                                     member.state,
                                     cx,
+                                ),
+                                cx,
+                            );
+                        }
+
+                        voice_channel.retain(
+                            |member| channel.members.iter().any(|item| member.id == item.id),
+                            cx,
+                        );
+                    } else {
+                        let members = channel
+                            .members
+                            .iter()
+                            .map(|member| {
+                                (
+                                    member.id.value,
+                                    VoiceChannelMember::new(
+                                        member.id,
+                                        member.name.clone().into(),
+                                        member.state,
+                                        cx,
+                                    ),
                                 )
                             })
-                            .collect(),
-                    })
-                    .collect();
+                            .collect::<BTreeMap<_, _>>();
+
+                        this.voice_channels.push(VoiceChannel {
+                            id: channel.id,
+                            name: channel.name.into(),
+                            members: cx.new(move |_| members),
+                        });
+                    }
+                }
             })
             .ok();
         }
@@ -689,12 +739,15 @@ impl ServerConnectionState {
 
                             if let Some(channel) =
                                 voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
-                                && let Some(user) = channel
-                                    .members
-                                    .iter_mut()
-                                    .find(|member| member.id == user_id)
                             {
-                                user.lost_connection = true;
+                                channel.modify(
+                                    user_id,
+                                    |member| {
+                                        member.lost_connection = true;
+                                        true
+                                    },
+                                    cx,
+                                );
                             }
                         }
                         UserConnectionUpdateMessage::RecoveredConnection((
@@ -707,12 +760,15 @@ impl ServerConnectionState {
 
                             if let Some(channel) =
                                 voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
-                                && let Some(user) = channel
-                                    .members
-                                    .iter_mut()
-                                    .find(|member| member.id == user_id)
                             {
-                                user.lost_connection = false;
+                                channel.modify(
+                                    user_id,
+                                    |member| {
+                                        member.lost_connection = false;
+                                        true
+                                    },
+                                    cx,
+                                );
                             }
                         }
                     }
@@ -748,7 +804,9 @@ impl ServerConnectionState {
                 match event.message {
                     VoiceChannelUpdateMessage::UserConnected(user_id) => {
                         // If user is already present, skip processing
-                        let is_present = channel.members.iter().any(|user| user.id == user_id);
+                        channel.members.read_with(cx, |_this, _cx| {});
+
+                        let is_present = channel.contains(user_id, cx);
                         if is_present {
                             continue;
                         }
@@ -763,24 +821,31 @@ impl ServerConnectionState {
 
                         this.update(cx, |this, cx| {
                             let streaming = this.streaming.clone();
-                            let active_channel_id = this.active_voice_channel_id;
+                            let active_voice_channel_id = this.active_voice_channel_id;
 
                             let Some(channel) = this.get_voice_channel_mut(channel_id) else {
                                 return;
                             };
 
-                            let mut member = VoiceChannelMember::new(
+                            let member = VoiceChannelMember::new(
                                 user.id,
                                 user.username.into(),
                                 VoiceChannelUserState::default(),
                                 cx,
                             );
 
-                            if active_channel_id == Some(channel_id) {
-                                member.register(&streaming, cx);
+                            if active_voice_channel_id == Some(channel_id) {
+                                cx.spawn({
+                                    let streaming = streaming.clone();
+
+                                    async move |_this, _cx| {
+                                        streaming.add_voice_member(user_id).await;
+                                    }
+                                })
+                                .detach();
                             }
 
-                            channel.members.push(member);
+                            channel.insert_if_new(member, cx);
 
                             cx.notify();
                         })
@@ -788,11 +853,24 @@ impl ServerConnectionState {
                     }
                     VoiceChannelUpdateMessage::UserDisconnected(user_id) => {
                         this.update(cx, |this, cx| {
+                            let streaming = this.streaming.clone();
+                            let active_voice_channel_id = this.active_voice_channel_id;
+
                             let Some(channel) = this.get_voice_channel_mut(channel_id) else {
                                 return;
                             };
 
-                            channel.members.retain(|user| user.id != user_id);
+                            channel.remove(user_id, cx);
+                            if active_voice_channel_id == Some(channel_id) {
+                                cx.spawn({
+                                    let streaming = streaming.clone();
+
+                                    async move |_this, _cx| {
+                                        streaming.remove_voice_member(user_id).await;
+                                    }
+                                })
+                                .detach();
+                            }
 
                             cx.notify();
                         })
@@ -804,13 +882,15 @@ impl ServerConnectionState {
                                 return;
                             };
 
-                            if let Some(user) =
-                                channel.members.iter_mut().find(|user| user.id == user_id)
-                            {
-                                user.state = state;
+                            channel.modify(
+                                user_id,
+                                |member| {
+                                    member.state = state;
 
-                                cx.notify();
-                            }
+                                    true
+                                },
+                                cx,
+                            );
                         })
                         .ok();
                     }
@@ -855,17 +935,16 @@ impl ServerConnectionState {
             while let Ok(msg) = subscription.recv().await {
                 this.update(cx, |this, cx| match msg {
                     PlaybackToUIMessage::IsTalking((user_id, is_talking)) => {
-                        let Some(member) = this.get_active_channel_mut().and_then(|channel| {
-                            channel
-                                .members
-                                .iter_mut()
-                                .find(|member| member.id == UserId::new(user_id))
-                        }) else {
-                            return;
-                        };
-
-                        member.is_talking = is_talking;
-                        cx.notify();
+                        if let Some(channel) = this.get_active_channel_mut() {
+                            channel.modify(
+                                UserId::new(user_id),
+                                |member| {
+                                    member.is_talking = is_talking;
+                                    true
+                                },
+                                cx,
+                            );
+                        }
                     }
                 })
                 .ok();
@@ -884,17 +963,16 @@ impl ServerConnectionState {
             while let Ok(msg) = subscription.recv().await {
                 this.update(cx, |this, cx| match msg {
                     StreamingToUIMessage::IsTalking(is_talking) => {
-                        let Some(member) = this.get_active_channel_mut().and_then(|channel| {
-                            channel
-                                .members
-                                .iter_mut()
-                                .find(|member| member.id == self_id)
-                        }) else {
-                            return;
-                        };
-
-                        member.is_talking = is_talking;
-                        cx.notify();
+                        if let Some(channel) = this.get_active_channel_mut() {
+                            channel.modify(
+                                self_id,
+                                |member| {
+                                    member.is_talking = is_talking;
+                                    true
+                                },
+                                cx,
+                            );
+                        }
                     }
                     StreamingToUIMessage::Latency(value) => {
                         this.server_latency = value;

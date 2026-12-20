@@ -4,7 +4,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread::panicking,
     time::Instant,
 };
 
@@ -250,9 +249,10 @@ impl AudioStreamingClientState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum PlaybackFromUIMessage {
     AddClient(i32),
+    SetClients(Vec<i32>),
     ChangeVolume((i32, f32)),
     RemoveClient(i32),
 }
@@ -292,9 +292,19 @@ impl PlaybackPacketOutput {
     fn process_commands(&mut self) {
         while let Ok(msg) = self.from_ui_rx.try_recv() {
             match msg {
+                PlaybackFromUIMessage::SetClients(user_ids) => {
+                    for &user_id in user_ids.iter() {
+                        self.active_clients
+                            .entry(user_id)
+                            .or_insert(AudioStreamingClientState::new(user_id));
+                    }
+
+                    self.active_clients.retain(|key, _| user_ids.contains(key));
+                }
                 PlaybackFromUIMessage::AddClient(user_id) => {
                     self.active_clients
-                        .insert(user_id, AudioStreamingClientState::new(user_id));
+                        .entry(user_id)
+                        .or_insert(AudioStreamingClientState::new(user_id));
                 }
                 PlaybackFromUIMessage::ChangeVolume((user_id, value)) => {
                     let Some(state) = self.active_clients.get_mut(&user_id) else {
