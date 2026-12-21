@@ -883,12 +883,15 @@ impl ServerConnectionState {
         self.streaming.disconnect();
 
         let rpc = self.rpc.clone();
-        let stop_screencast = self.stop_screencast();
-        let leave_screencast = self.leave_screencast();
+        #[cfg(target_os = "linux")]
+        let (stop_screencast, leave_screencast) = (self.stop_screencast(), self.leave_screencast());
 
-        cx.spawn_in(window, async move |this, cx| {
-            stop_screencast(this.clone(), cx).await;
-            leave_screencast(this, cx).await;
+        cx.spawn_in(window, async move |_this, _cx| {
+            #[cfg(target_os = "linux")]
+            {
+                stop_screencast(_this.clone(), _cx).await;
+                leave_screencast(_this, _cx).await;
+            }
 
             let _ = LeaveVoiceChannel::execute(&rpc, &Empty).await;
         })
