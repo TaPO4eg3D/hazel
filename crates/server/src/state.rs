@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fmt::Debug,
-    future::Future,
     net::SocketAddr,
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::Instant,

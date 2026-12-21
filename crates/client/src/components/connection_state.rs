@@ -6,7 +6,7 @@ use capture::audio::{AudioDevice, playback::PlaybackToUIMessage};
 use capture::video::frames::{FrameRecv, frame_channel};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString,
+    AnyWindowHandle, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, SharedString,
     Subscription, Task, WeakEntity, Window,
     base::slider::{SliderEvent, SliderState, SliderValue},
     component::{WindowExt as _, notification::Notification},

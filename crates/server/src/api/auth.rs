@@ -6,7 +6,7 @@ use rpc::{
             GetSessionKeyResponse, GetUserInfo, GetUserPayload, Login, LoginError, LoginPayload,
             SessionKey, UserInfo,
         },
-        common::{APIError, APIResult, RPCMethod as _, RPCNotification},
+        common::{APIError, APIResult, RPCMethod as _},
         markers::TaggedEntity,
         users::{UserConnectionUpdate, UserConnectionUpdateMessage},
     },
