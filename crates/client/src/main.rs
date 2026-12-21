@@ -328,6 +328,14 @@ fn main() {
             db::init(cx, profile).await.unwrap();
 
             cx.open_window(WindowOptions::default(), |window, cx| {
+                // Catch window close event and trigger app quit
+                // manually to allow deeply nested hooks on app quit properly be invoked
+                window.on_window_should_close(cx, |_window, cx| {
+                    cx.quit();
+
+                    false
+                });
+
                 let main_view = cx.new(|cx| MainWindow {
                     connection_task: None,
                     connection_info: cx.new(|cx| ConnectionInfo::new(window, cx)),

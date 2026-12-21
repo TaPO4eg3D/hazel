@@ -10,6 +10,7 @@ use std::{
 use chrono::Utc;
 use dashmap::DashMap;
 
+use futures::{StreamExt, stream::FuturesUnordered};
 use rpc::{
     models::{
         common::{APIError, RPCNotification, ServerErr},
@@ -148,24 +149,12 @@ impl AppState {
         Ok(())
     }
 
-    pub async fn for_each_user<F, Fut>(&self, f: F)
-    where
-        F: Fn(ConnectionStateInner) -> Fut,
-        Fut: Future<Output = ()> + Send,
-    {
-        for client in self.connected_clients.iter() {
-            let Ok(state) = client.read::<()>().map(|state| state.clone()) else {
-                return;
-            };
-
-            f(state).await
-        }
-    }
-
     pub async fn broadcast<Msg>(&self, self_id: UserId, msg: Msg)
     where
         Msg: RPCNotification,
     {
+        let mut futures = FuturesUnordered::new();
+
         for value in self.connected_clients.iter() {
             let (user_id, writer) = {
                 let Ok(state) = value.read::<()>() else {
@@ -183,8 +172,13 @@ impl AppState {
                 continue;
             }
 
-            msg.clone().notify(&writer).await;
+            let msg = msg.clone();
+            futures.push(async move {
+                msg.notify(&writer).await;
+            });
         }
+
+        while futures.next().await.is_some() {}
     }
 }
 
@@ -271,29 +265,27 @@ impl ConnectionState {
             return Ok(());
         };
 
-        let writers = state
-            .connected_clients
-            .iter()
-            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
-            .collect::<Vec<_>>();
-
-        for writer in writers {
-            if let Some(channel_id) = channel_id {
-                VoiceChannelUpdate {
-                    channel_id,
-                    message: VoiceChannelUpdateMessage::UserDisconnected(user_id),
-                }
-                .notify(&writer)
+        if let Some(channel_id) = channel_id {
+            state
+                .broadcast(
+                    user_id,
+                    VoiceChannelUpdate {
+                        channel_id,
+                        message: VoiceChannelUpdateMessage::UserDisconnected(user_id),
+                    },
+                )
                 .await;
-            }
-
-            UserConnectionUpdate {
-                user_id,
-                message: UserConnectionUpdateMessage::Disconnected,
-            }
-            .notify(&writer)
-            .await;
         }
+
+        state
+            .broadcast(
+                user_id,
+                UserConnectionUpdate {
+                    user_id,
+                    message: UserConnectionUpdateMessage::Disconnected,
+                },
+            )
+            .await;
 
         Ok(())
     }
@@ -309,22 +301,16 @@ impl ConnectionState {
             return Ok(());
         };
 
-        self.write()?.disconnected = true;
-
-        let writers = state
-            .connected_clients
-            .iter()
-            .filter_map(|user| user.read::<()>().ok().map(|user| user.writer.clone()))
-            .collect::<Vec<_>>();
-
-        for writer in writers {
-            UserConnectionUpdate {
+        self.write()?.lost_connection = Some(Instant::now());
+        state
+            .broadcast(
                 user_id,
-                message: UserConnectionUpdateMessage::LostConnection((user_id, channel_id)),
-            }
-            .notify(&writer)
+                UserConnectionUpdate {
+                    user_id,
+                    message: UserConnectionUpdateMessage::LostConnection((user_id, channel_id)),
+                },
+            )
             .await;
-        }
 
         Ok(())
     }

@@ -62,6 +62,7 @@ impl RPCHandle for Disconnect {
         let mut state = connection_state.write()?;
         state.disconnected = true;
 
+        // Notifications will be send once the TCP connection is closed
         Ok(())
     }
 }

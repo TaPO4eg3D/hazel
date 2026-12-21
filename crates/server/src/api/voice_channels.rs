@@ -345,25 +345,16 @@ impl RPCHandle for StopScreenCast {
         host_state.state.is_streaming = false;
 
         app_state
-            .for_each_user(async |client| {
-                let Some(user_id) = client.get_user_id() else {
-                    return;
-                };
-
-                if user_id == host_id {
-                    return;
-                }
-
+            .broadcast(
+                host_id,
                 VoiceChannelUpdate {
                     channel_id,
                     message: VoiceChannelUpdateMessage::UserStateUpdated((
                         host_id,
                         host_state.state,
                     )),
-                }
-                .notify(&client.writer)
-                .await;
-            })
+                },
+            )
             .await;
 
         Ok(())

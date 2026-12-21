@@ -22,7 +22,7 @@ use rpc::{
         auth::{GetUserInfo, GetUserPayload, Login, LoginPayload, SessionKey},
         common::RPCMethod as _,
         markers::{UserId, VoiceChannelId},
-        users::{GetConnectedUsers, UserConnectionUpdate, UserConnectionUpdateMessage},
+        users::{Disconnect, GetConnectedUsers, UserConnectionUpdate, UserConnectionUpdateMessage},
         voice_channels::{
             GetVoiceChannels, JoinScreenCast, JoinScreenCastRequest, JoinVoiceChannel,
             JoinVoiceChannelPayload, LeaveScreenCast, LeaveScreenCastRequest, LeaveVoiceChannel,
@@ -229,8 +229,9 @@ pub struct ServerConnectionState {
     #[cfg(target_os = "linux")]
     pub watching_frame: Option<DMABuffer>,
 
-    pub _reconnection_task: Option<Task<()>>,
-    pub _tasks: Vec<Task<()>>,
+    _on_app_close: Option<Subscription>,
+    _reconnection_task: Option<Task<()>>,
+    _tasks: Vec<Task<()>>,
 }
 
 impl ServerConnectionState {
@@ -289,6 +290,7 @@ impl ServerConnectionState {
             streaming: Rc::new(StreamingState::new()),
             noise_reduction: NoiseReductionAlgorithm::RNNoise,
 
+            _on_app_close: None,
             _reconnection_task: None,
             _tasks: vec![],
         };
@@ -321,70 +323,86 @@ impl ServerConnectionState {
         })
         .detach();
 
-        state._reconnection_task = Some(cx.spawn_in(window, async move |this, cx| {
-            this.update(cx, |this, cx| this.on_connect(cx)).ok();
+        state._reconnection_task = Some(cx.spawn_in(window, {
+            let rpc = rpc.clone();
 
-            let mut subscription = rpc.status_subscribe();
-            while let Some(status) = subscription.recv().await {
-                let window = cx.window_handle();
+            async move |this, cx| {
+                this.update(cx, |this, cx| this.on_connect(cx)).ok();
 
-                let push_notification =
-                    |msg: Notification, window: AnyWindowHandle, cx: &mut AsyncWindowContext| {
-                        window
-                            .update(cx, |_, window, cx| {
-                                window.push_notification(msg, cx);
-                            })
-                            .ok();
-                    };
+                let mut subscription = rpc.status_subscribe();
+                while let Some(status) = subscription.recv().await {
+                    let window = cx.window_handle();
 
-                match status {
-                    ConnectionStatus::Disconnected => push_notification(
-                        Notification::error("Lost connection to the server. Reconnecting.."),
-                        window,
-                        cx,
-                    ),
-                    ConnectionStatus::Connecting(n) => push_notification(
-                        Notification::info(format!("Reconnecting: tried {n} times")),
-                        window,
-                        cx,
-                    ),
-                    ConnectionStatus::Connected => {
-                        let result = Login::execute(
-                            &rpc,
-                            &LoginPayload {
-                                session_key: rpc_info.session_key.clone(),
-                            },
-                        )
-                        .await;
+                    let push_notification =
+                        |msg: Notification,
+                         window: AnyWindowHandle,
+                         cx: &mut AsyncWindowContext| {
+                            window
+                                .update(cx, |_, window, cx| {
+                                    window.push_notification(msg, cx);
+                                })
+                                .ok();
+                        };
 
-                        if result.is_err() {
-                            push_notification(
-                                Notification::error("Failed to authenticate!"),
-                                window,
-                                cx,
-                            );
-
-                            println!("TODO: Perform log out when auth failed during re-connection");
-                        }
-
-                        this.update(cx, |this, cx| {
-                            this.on_connect(cx);
-                        })
-                        .ok();
-
-                        push_notification(
-                            Notification::success("Connection is re-established"),
+                    match status {
+                        ConnectionStatus::Disconnected => push_notification(
+                            Notification::error("Lost connection to the server. Reconnecting.."),
                             window,
                             cx,
-                        )
-                    }
-                }
+                        ),
+                        ConnectionStatus::Connecting(n) => push_notification(
+                            Notification::info(format!("Reconnecting: tried {n} times")),
+                            window,
+                            cx,
+                        ),
+                        ConnectionStatus::Connected => {
+                            let result = Login::execute(
+                                &rpc,
+                                &LoginPayload {
+                                    session_key: rpc_info.session_key.clone(),
+                                },
+                            )
+                            .await;
 
-                this.update(cx, move |this, cx| {
-                    this.connection_status = status;
-                    cx.notify();
-                })
-                .ok();
+                            if result.is_err() {
+                                push_notification(
+                                    Notification::error("Failed to authenticate!"),
+                                    window,
+                                    cx,
+                                );
+
+                                println!(
+                                    "TODO: Perform log out when auth failed during re-connection"
+                                );
+                            }
+
+                            this.update(cx, |this, cx| {
+                                this.on_connect(cx);
+                            })
+                            .ok();
+
+                            push_notification(
+                                Notification::success("Connection is re-established"),
+                                window,
+                                cx,
+                            )
+                        }
+                    }
+
+                    this.update(cx, move |this, cx| {
+                        this.connection_status = status;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        }));
+
+        state._on_app_close = Some(cx.on_app_quit(|this, _cx| {
+            let rpc = this.rpc.clone();
+
+            async move {
+                _ = Disconnect::execute(&rpc, &()).await;
             }
         }));
 
@@ -421,6 +439,257 @@ impl ServerConnectionState {
     }
 }
 
+impl ServerConnectionState {
+    pub fn fetch_connected_clients(
+        &self,
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
+        let connection = self.rpc.clone();
+
+        async move |this, cx| {
+            let Ok(users) = GetConnectedUsers::execute(&connection, &()).await else {
+                return;
+            };
+
+            this.update(cx, |this, cx| {
+                for user in users {
+                    this.connected_clients.insert(
+                        user.id.value,
+                        ConnectedClient {
+                            name: SharedString::new(user.username),
+                            lost_connection: user.lost_connection,
+                        },
+                    );
+                }
+
+                cx.notify();
+            })
+            .ok();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn start_screencast(&self, framerate: f64, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((connection, streaming)) = this
+                .read_with(cx, |this, _cx| (this.rpc.clone(), this.streaming.clone()))
+                .ok()
+            else {
+                return;
+            };
+
+            if let Some(mut preview) = streaming.start_screencast(framerate).await {
+                // Wait for the first frame to get width and height
+                // TODO: Do it properly. Portal should report the size?
+                let (width, height) = loop {
+                    if let Some(frame) = preview.recv().await {
+                        break (frame.width, frame.height);
+                    };
+                };
+
+                let Ok(_params) = StartScreenCast::execute(
+                    &connection,
+                    &StartScreenCastRequest { width, height },
+                )
+                .await
+                else {
+                    streaming.stop_screencast().await;
+
+                    cx.window_handle()
+                        .update(cx, |_, window, cx| {
+                            window.push_notification(
+                                Notification::error(
+                                    "Unable to start the screencast, the server returned an error",
+                                ),
+                                cx,
+                            );
+                        })
+                        .ok();
+
+                    return;
+                };
+
+                // TODO: Update stream params
+
+                this.update(cx, move |this, cx| {
+                    this.set_screencast_preview(preview, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn stop_screencast(
+        &self,
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + 'static {
+        let connection = self.rpc.clone();
+        let streaming = self.streaming.clone();
+
+        async move |this, cx| {
+            let is_streaming = this
+                .read_with(cx, |this, _cx| this.screencast_preview_task.is_some())
+                .unwrap();
+
+            if !is_streaming {
+                return;
+            }
+
+            streaming.stop_screencast().await;
+
+            this.update(cx, |this, _cx| {
+                this.preview_frame = None;
+                this.screencast_preview_task = None;
+            })
+            .ok();
+
+            if StopScreenCast::execute(&connection, &Empty).await.is_err() {
+                cx.window_handle()
+                    .update(cx, |_, window, cx| {
+                        window.push_notification(
+                            Notification::error(
+                                "Unable to stop the screencast, the server returned an error",
+                            ),
+                            cx,
+                        );
+                    })
+                    .ok();
+            };
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_screencast_preview(
+        &mut self,
+        mut preview: FrameRecv<gpui_kit::DMABuffer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.screencast_preview_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(frame) = preview.recv().await {
+                this.update(cx, |this, cx| {
+                    this.preview_frame = Some(frame);
+
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn join_screencast(
+        &self,
+        user_id: UserId,
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + 'static {
+        let connection = self.rpc.clone();
+        let streaming = self.streaming.clone();
+
+        let stop_screncast = self.stop_screencast();
+        let leave_screencast = self.leave_screencast();
+
+        async move |this, cx| {
+            stop_screncast(this.clone(), cx).await;
+            leave_screencast(this.clone(), cx).await;
+
+            match JoinScreenCast::execute(&connection, &JoinScreenCastRequest { user_id, mtu: 0 })
+                .await
+            {
+                Ok(params) => {
+                    let (frame_tx, mut frame_rx) = frame_channel();
+
+                    let this = this.upgrade().unwrap();
+                    this.update(cx, |this, cx| {
+                        this.active_stream_id = Some(user_id);
+                        this.watching_frame_task = Some(cx.spawn(async move |this, cx| {
+                            while let Some(frame) = frame_rx.recv().await {
+                                this.update(cx, |this, cx| {
+                                    this.watching_frame = Some(frame);
+
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                        }));
+                    });
+
+                    streaming.register_video_stream(user_id, frame_tx, params);
+
+                    _ = RequestIDRFrame::execute(&connection, &RequestIDRFramePayload { user_id })
+                        .await;
+                }
+                Err(err) => {
+                    println!("Error: {err:?}");
+
+                    cx.window_handle()
+                        .update(cx, |_, window, cx| {
+                            window.push_notification(
+                                Notification::error(
+                                    "Unable to join the screencast, the server returned an error",
+                                ),
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn leave_screencast(
+        &self,
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + 'static {
+        let connection = self.rpc.clone();
+        let streaming = self.streaming.clone();
+
+        async move |this, cx| {
+            let Ok((false, Some(user_id))) = this.read_with(cx, |this, _cx| {
+                (this.watching_frame.is_none(), this.active_stream_id)
+            }) else {
+                return;
+            };
+
+            this.update(cx, |this, _cx| {
+                this.watching_frame_task = None;
+                this.watching_frame = None;
+                this.active_stream_id = None;
+            })
+            .ok();
+
+            streaming.unregister_video_stream(user_id);
+
+            if LeaveScreenCast::execute(&connection, &LeaveScreenCastRequest { user_id })
+                .await
+                .is_err()
+            {
+                cx.window_handle()
+                    .update(cx, |_, window, cx| {
+                        window.push_notification(
+                            Notification::error(
+                                "Unable to leave the screencast, the server returned an error",
+                            ),
+                            cx,
+                        );
+                    })
+                    .ok();
+            };
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn is_streaming(&self) -> bool {
+        self.screencast_preview_task.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn is_watching_stream(&self) -> bool {
+        self.watching_frame_task.is_some()
+    }
+}
+
+/// ==========================
+/// Voice Chat Functions
+/// ==========================
 impl ServerConnectionState {
     pub fn noise_reduction(&self) -> NoiseReductionAlgorithm {
         self.noise_reduction
@@ -690,87 +959,12 @@ impl ServerConnectionState {
             .ok();
         }
     }
+}
 
-    pub fn fetch_connected_clients(
-        &self,
-    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
-        let connection = self.rpc.clone();
-
-        async move |this, cx| {
-            let Ok(users) = GetConnectedUsers::execute(&connection, &()).await else {
-                return;
-            };
-
-            this.update(cx, |this, cx| {
-                for user in users {
-                    this.connected_clients.insert(
-                        user.id.value,
-                        ConnectedClient {
-                            name: SharedString::new(user.username),
-                            lost_connection: user.lost_connection,
-                        },
-                    );
-                }
-
-                cx.notify();
-            })
-            .ok();
-        }
-    }
-
-    pub fn watch_connected_clients_updates(
-        &self,
-    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
-        let connection = self.rpc.clone();
-
-        async move |this, cx| {
-            let mut subscription = connection.subscribe::<UserConnectionUpdate>();
-
-            while let Some(event) = subscription.recv().await {
-                this.update(cx, move |this, cx| {
-                    match event.message {
-                        UserConnectionUpdateMessage::Connected(user) => {
-                            this.connected_clients
-                                .entry(user.id.value)
-                                .and_modify(|user| user.lost_connection = false)
-                                .or_insert(ConnectedClient {
-                                    name: SharedString::new(user.username),
-                                    lost_connection: user.lost_connection,
-                                });
-                        }
-                        UserConnectionUpdateMessage::Disconnected => {
-                            this.connected_clients.remove(&event.user_id.value);
-                        }
-                        UserConnectionUpdateMessage::LostConnection((
-                            user_id,
-                            voice_channel_id,
-                        )) => {
-                            if let Some(client) = this.connected_clients.get_mut(&user_id.value) {
-                                client.lost_connection = true;
-                            }
-
-                            if let Some(channel) =
-                                voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
-                            {
-                                channel.modify(
-                                    user_id,
-                                    |member| {
-                                        member.lost_connection = true;
-                                        true
-                                    },
-                                    cx,
-                                );
-                            }
-                        }
-                    }
-
-                    cx.notify();
-                })
-                .ok();
-            }
-        }
-    }
-
+/// ==========================
+/// Event subscriptions
+/// ==========================
+impl ServerConnectionState {
     fn watch_voice_channel_updates(
         &self,
     ) -> impl AsyncFn(WeakEntity<Self>, &mut AsyncApp) + 'static {
@@ -982,222 +1176,56 @@ impl ServerConnectionState {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn start_screencast(&self, framerate: f64, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let Some((connection, streaming)) = this
-                .read_with(cx, |this, _cx| (this.rpc.clone(), this.streaming.clone()))
-                .ok()
-            else {
-                return;
-            };
-
-            if let Some(mut preview) = streaming.start_screencast(framerate).await {
-                // Wait for the first frame to get width and height
-                // TODO: Do it properly. Portal should report the size?
-                let (width, height) = loop {
-                    if let Some(frame) = preview.recv().await {
-                        break (frame.width, frame.height);
-                    };
-                };
-
-                let Ok(_params) = StartScreenCast::execute(
-                    &connection,
-                    &StartScreenCastRequest { width, height },
-                )
-                .await
-                else {
-                    streaming.stop_screencast().await;
-
-                    cx.window_handle()
-                        .update(cx, |_, window, cx| {
-                            window.push_notification(
-                                Notification::error(
-                                    "Unable to start the screencast, the server returned an error",
-                                ),
-                                cx,
-                            );
-                        })
-                        .ok();
-
-                    return;
-                };
-
-                // TODO: Update stream params
-
-                this.update(cx, move |this, cx| {
-                    this.set_screencast_preview(preview, cx);
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn stop_screencast(
+    pub fn watch_connected_clients_updates(
         &self,
-    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + 'static {
+    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static {
         let connection = self.rpc.clone();
-        let streaming = self.streaming.clone();
 
         async move |this, cx| {
-            let is_streaming = this
-                .read_with(cx, |this, _cx| this.screencast_preview_task.is_some())
-                .unwrap();
+            let mut subscription = connection.subscribe::<UserConnectionUpdate>();
 
-            if !is_streaming {
-                return;
-            }
+            while let Some(event) = subscription.recv().await {
+                this.update(cx, move |this, cx| {
+                    match event.message {
+                        UserConnectionUpdateMessage::Connected(user) => {
+                            this.connected_clients
+                                .entry(user.id.value)
+                                .and_modify(|user| user.lost_connection = false)
+                                .or_insert(ConnectedClient {
+                                    name: SharedString::new(user.username),
+                                    lost_connection: user.lost_connection,
+                                });
+                        }
+                        UserConnectionUpdateMessage::Disconnected => {
+                            this.connected_clients.remove(&event.user_id.value);
+                        }
+                        UserConnectionUpdateMessage::LostConnection((
+                            user_id,
+                            voice_channel_id,
+                        )) => {
+                            if let Some(client) = this.connected_clients.get_mut(&user_id.value) {
+                                client.lost_connection = true;
+                            }
 
-            streaming.stop_screencast().await;
-
-            this.update(cx, |this, _cx| {
-                this.preview_frame = None;
-                this.screencast_preview_task = None;
-            })
-            .ok();
-
-            if StopScreenCast::execute(&connection, &Empty).await.is_err() {
-                cx.window_handle()
-                    .update(cx, |_, window, cx| {
-                        window.push_notification(
-                            Notification::error(
-                                "Unable to stop the screencast, the server returned an error",
-                            ),
-                            cx,
-                        );
-                    })
-                    .ok();
-            };
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn set_screencast_preview(
-        &mut self,
-        mut preview: FrameRecv<gpui_kit::DMABuffer>,
-        cx: &mut Context<Self>,
-    ) {
-        self.screencast_preview_task = Some(cx.spawn(async move |this, cx| {
-            while let Some(frame) = preview.recv().await {
-                this.update(cx, |this, cx| {
-                    this.preview_frame = Some(frame);
+                            if let Some(channel) =
+                                voice_channel_id.and_then(|id| this.get_voice_channel_mut(id))
+                            {
+                                channel.modify(
+                                    user_id,
+                                    |member| {
+                                        member.lost_connection = true;
+                                        true
+                                    },
+                                    cx,
+                                );
+                            }
+                        }
+                    }
 
                     cx.notify();
                 })
                 .ok();
             }
-        }));
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn join_screencast(
-        &self,
-        user_id: UserId,
-    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + 'static {
-        let connection = self.rpc.clone();
-        let streaming = self.streaming.clone();
-
-        let stop_screncast = self.stop_screencast();
-        let leave_screencast = self.leave_screencast();
-
-        async move |this, cx| {
-            stop_screncast(this.clone(), cx).await;
-            leave_screencast(this.clone(), cx).await;
-
-            match JoinScreenCast::execute(&connection, &JoinScreenCastRequest { user_id, mtu: 0 })
-                .await
-            {
-                Ok(params) => {
-                    let (frame_tx, mut frame_rx) = frame_channel();
-
-                    let this = this.upgrade().unwrap();
-                    this.update(cx, |this, cx| {
-                        this.active_stream_id = Some(user_id);
-                        this.watching_frame_task = Some(cx.spawn(async move |this, cx| {
-                            while let Some(frame) = frame_rx.recv().await {
-                                this.update(cx, |this, cx| {
-                                    this.watching_frame = Some(frame);
-
-                                    cx.notify();
-                                })
-                                .ok();
-                            }
-                        }));
-                    });
-
-                    streaming.register_video_stream(user_id, frame_tx, params);
-
-                    _ = RequestIDRFrame::execute(&connection, &RequestIDRFramePayload { user_id })
-                        .await;
-                }
-                Err(err) => {
-                    println!("Error: {err:?}");
-
-                    cx.window_handle()
-                        .update(cx, |_, window, cx| {
-                            window.push_notification(
-                                Notification::error(
-                                    "Unable to join the screencast, the server returned an error",
-                                ),
-                                cx,
-                            );
-                        })
-                        .ok();
-                }
-            }
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn leave_screencast(
-        &self,
-    ) -> impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + 'static {
-        let connection = self.rpc.clone();
-        let streaming = self.streaming.clone();
-
-        async move |this, cx| {
-            let Ok((false, Some(user_id))) = this.read_with(cx, |this, _cx| {
-                (this.watching_frame.is_none(), this.active_stream_id)
-            }) else {
-                return;
-            };
-
-            this.update(cx, |this, _cx| {
-                this.watching_frame_task = None;
-                this.watching_frame = None;
-                this.active_stream_id = None;
-            })
-            .ok();
-
-            streaming.unregister_video_stream(user_id);
-
-            if LeaveScreenCast::execute(&connection, &LeaveScreenCastRequest { user_id })
-                .await
-                .is_err()
-            {
-                cx.window_handle()
-                    .update(cx, |_, window, cx| {
-                        window.push_notification(
-                            Notification::error(
-                                "Unable to leave the screencast, the server returned an error",
-                            ),
-                            cx,
-                        );
-                    })
-                    .ok();
-            };
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn is_streaming(&self) -> bool {
-        self.screencast_preview_task.is_some()
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn is_watching_stream(&self) -> bool {
-        self.watching_frame_task.is_some()
     }
 }

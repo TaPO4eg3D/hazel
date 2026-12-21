@@ -111,22 +111,23 @@ impl NoAuthRPCHandle for Login {
             writers.push(client.read()?.writer.clone());
         }
 
-        for writer in writers {
-            UserConnectionUpdate {
-                user_id,
-                message: UserConnectionUpdateMessage::Connected(UserInfo {
-                    id: user_id,
-                    username: username.clone(),
-                    lost_connection: false,
-                }),
-            }
-            .notify(&writer)
-            .await;
-        }
-
         app_state
             .connected_clients
             .insert(user_id, connection_state);
+
+        app_state
+            .broadcast(
+                user_id,
+                UserConnectionUpdate {
+                    user_id,
+                    message: UserConnectionUpdateMessage::Connected(UserInfo {
+                        id: user_id,
+                        username: username.clone(),
+                        lost_connection: false,
+                    }),
+                },
+            )
+            .await;
 
         Ok(())
     }

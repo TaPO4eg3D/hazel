@@ -1,16 +1,19 @@
+use std::time::Duration;
 
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    Render, Styled, Window,
+    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled,
+    Window,
     base::StyledExt as _,
     component::{
         resizable::{h_resizable, resizable_panel},
         separator::Separator,
     },
-    div,
-    px,
+    div, px,
 };
-use rpc::{client::ClientConnection, models::markers::UserId};
+use rpc::{
+    client::ClientConnection,
+    models::{common::RPCMethod, markers::UserId, users::Disconnect},
+};
 
 use crate::components::{
     call_room::CallRoom,
@@ -90,9 +93,24 @@ impl Render for WorkspaceScreen {
                     .into_any_element(),
             )
             .child(resizable_panel().size_range(px(254.)..px(288.)).child(
+                // TODO: Disable disonnect button during the process of disconnection
                 RightSidebar::new(&self.streaming).on_disconnect(cx.listener(
-                    |_this, _ev, _window, cx| {
-                        cx.emit(());
+                    |this, _ev, _window, cx| {
+                        let rpc = this.streaming.read_with(cx, |this, _cx| this.rpc.clone());
+
+                        cx.spawn(async move |this, cx| {
+                            // TODO: "execute" function should accept an optional timeout
+                            tokio::select! {
+                                _ = Disconnect::execute(&rpc, &()) => {},
+                                _ = smol::Timer::after(Duration::from_millis(200)) => {},
+                            };
+
+                            this.update(cx, |_this, cx| {
+                                cx.emit(());
+                            })
+                            .ok();
+                        })
+                        .detach();
                     },
                 )),
             ))
